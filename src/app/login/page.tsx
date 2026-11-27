@@ -113,8 +113,8 @@ export default function LoginPage() {
           </div>
 
           <h1 className="mt-4 text-4xl leading-[0.95] tracking-tight text-[#0b0c0f] sm:text-5xl lg:text-[54px]">
-            <span className="block font-bold">Managing the</span>
-            <span className="block font-light">Unforgettable.</span>
+            <span className="block font-bold uppercase">MANAGING THE</span>
+            <span className="block font-light italic">unforgettable.</span>
           </h1>
 
           <p className="font-mono-tech mt-5 text-xs leading-relaxed text-[#5c6370]">
@@ -236,7 +236,7 @@ export default function LoginPage() {
       </section>
 
       {/* Right Pane: Procedural Generative Matrix */}
-      <section className="relative hidden min-h-[480px] lg:block">
+      <section className="relative hidden min-h-[480px] bg-white lg:block">
         <QuantumMatrixCanvas />
       </section>
     </div>
