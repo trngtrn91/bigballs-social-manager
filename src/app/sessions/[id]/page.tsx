@@ -1,0 +1,737 @@
+"use client";
+
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AlertCircle, ExternalLink, RefreshCw, Shield, Users } from "lucide-react";
+import { useParams } from "next/navigation";
+import { useState } from "react";
+import { AttendancePanel } from "@/components/attendance/AttendancePanel";
+import { CourtsPanel } from "@/components/courts/CourtsPanel";
+import { MatchesAndStatsPanel } from "@/components/matches/MatchesAndStatsPanel";
+import { ReclubResyncModal } from "@/components/reclub/ReclubResyncModal";
+import { QueueBoard } from "@/components/rotations/QueueBoard";
+import { Modal } from "@/components/ui/Modal";
+import { StatusBadge } from "@/components/ui/StatusBadge";
+import { TechBracketBox } from "@/components/ui/TechBracketBox";
+import { TechButton } from "@/components/ui/TechButton";
+import {
+  ClientApiError,
+  apiFetch,
+  formatTimeShort,
+  formatVnd,
+} from "@/lib/api/client";
+import type {
+  PlayerDto,
+  SelectableHostDto,
+  SessionDetailDto,
+  SessionParticipantDto,
+} from "@/types/api";
+
+type TabKey = "overview" | "roster" | "courts" | "rotations" | "payments" | "close";
+
+export default function SessionWorkspacePage() {
+  const params = useParams<{ id: string }>();
+  const sessionId = params.id;
+  const queryClient = useQueryClient();
+
+  const [tab, setTab] = useState<TabKey>("overview");
+  const [conflictMsg, setConflictMsg] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [resyncOpen, setResyncOpen] = useState(false);
+
+  // Edit Session Modal
+  const [editOpen, setEditOpen] = useState(false);
+  const [editName, setEditName] = useState("");
+  const [editVenue, setEditVenue] = useState("");
+  const [editPrice, setEditPrice] = useState(150000);
+  const [editCapacity, setEditCapacity] = useState(20);
+  const [editTarget, setEditTarget] = useState(9);
+
+  // Register Participant Modal
+  const [registerOpen, setRegisterOpen] = useState(false);
+  const [selectedPlayerId, setSelectedPlayerId] = useState("");
+  const [regType, setRegType] = useState<"registered" | "walk_in">(
+    "registered",
+  );
+
+  // Sub-host quick edit
+  const [hostsOpen, setHostsOpen] = useState(false);
+  const [mainHostId, setMainHostId] = useState("");
+  const [subHostIds, setSubHostIds] = useState<
+    Record<
+      string,
+      {
+        canManagePlayers: boolean;
+        canManageCourts: boolean;
+        canManageRotations: boolean;
+        canRecordResults: boolean;
+        canManagePayments: boolean;
+      }
+    >
+  >({});
+
+  const { data: detail, isLoading } = useQuery({
+    queryKey: ["session", sessionId],
+    queryFn: () => apiFetch<SessionDetailDto>(`/api/sessions/${sessionId}`),
+  });
+
+  const { data: participantsData } = useQuery({
+    queryKey: ["session", sessionId, "participants"],
+    queryFn: () =>
+      apiFetch<{ participants: SessionParticipantDto[] }>(
+        `/api/sessions/${sessionId}/participants`,
+      ),
+  });
+
+  const { data: allPlayersData } = useQuery({
+    queryKey: ["players", "all-for-reg"],
+    queryFn: () =>
+      apiFetch<{ players: PlayerDto[] }>("/api/players?limit=500"),
+    enabled: registerOpen,
+  });
+
+  const { data: allHostsData } = useQuery({
+    queryKey: ["selectable-hosts"],
+    queryFn: () => apiFetch<{ hosts: SelectableHostDto[] }>("/api/users/hosts"),
+    enabled: hostsOpen,
+  });
+
+  const statusMutation = useMutation({
+    mutationFn: (nextStatus: "draft" | "open" | "in_progress") =>
+      apiFetch(`/api/sessions/${sessionId}/status`, {
+        method: "POST",
+        body: JSON.stringify({
+          status: nextStatus,
+          version: detail?.session.version ?? 1,
+        }),
+      }),
+    onSuccess: () => {
+      setConflictMsg(null);
+      setActionError(null);
+      void queryClient.invalidateQueries({ queryKey: ["session", sessionId] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+    },
+    onError: (err) => {
+      if (err instanceof ClientApiError && err.status === 409) {
+        setConflictMsg(err.message);
+      } else {
+        setActionError(
+          err instanceof ClientApiError ? err.message : "Status update failed",
+        );
+      }
+    },
+  });
+
+  const updateSessionMutation = useMutation({
+    mutationFn: () =>
+      apiFetch(`/api/sessions/${sessionId}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          version: detail?.session.version ?? 1,
+          name: editName,
+          venue: editVenue,
+          ticketPrice: Number(editPrice),
+          maxCapacity: Number(editCapacity),
+          targetMatchesPerPlayer: Number(editTarget),
+        }),
+      }),
+    onSuccess: () => {
+      setConflictMsg(null);
+      setEditOpen(false);
+      void queryClient.invalidateQueries({ queryKey: ["session", sessionId] });
+    },
+    onError: (err) => {
+      if (err instanceof ClientApiError && err.status === 409) {
+        setEditOpen(false);
+        setConflictMsg(err.message);
+      } else {
+        setActionError(
+          err instanceof ClientApiError ? err.message : "Update failed",
+        );
+      }
+    },
+  });
+
+  const replaceHostsMutation = useMutation({
+    mutationFn: () =>
+      apiFetch(`/api/sessions/${sessionId}/hosts`, {
+        method: "PUT",
+        body: JSON.stringify({
+          mainHostId,
+          subHosts: Object.entries(subHostIds)
+            .filter(([uid]) => uid !== mainHostId)
+            .map(([userId, perms]) => ({ userId, ...perms })),
+        }),
+      }),
+    onSuccess: () => {
+      setHostsOpen(false);
+      void queryClient.invalidateQueries({ queryKey: ["session", sessionId] });
+    },
+    onError: (err) => {
+      setActionError(
+        err instanceof ClientApiError ? err.message : "Failed to update hosts",
+      );
+    },
+  });
+
+  const registerMutation = useMutation({
+    mutationFn: () =>
+      apiFetch(`/api/sessions/${sessionId}/participants`, {
+        method: "POST",
+        body: JSON.stringify({
+          playerId: selectedPlayerId,
+          registrationStatus: regType,
+        }),
+      }),
+    onSuccess: () => {
+      setRegisterOpen(false);
+      setSelectedPlayerId("");
+      setActionError(null);
+      void queryClient.invalidateQueries({ queryKey: ["session", sessionId] });
+    },
+    onError: (err) => {
+      setActionError(
+        err instanceof ClientApiError ? err.message : "Registration failed",
+      );
+    },
+  });
+
+  if (isLoading || !detail) {
+    return (
+      <div className="font-mono-tech py-12 text-center text-xs text-[#5c6370]">
+        // LOADING SESSION WORKSPACE...
+      </div>
+    );
+  }
+
+  const { session, hosts, courts, participantCount } = detail;
+  const participants = participantsData?.participants ?? [];
+  const enrolledIds = new Set(participants.map((p) => p.playerId));
+  const availablePlayers = (allPlayersData?.players ?? []).filter(
+    (p) => !enrolledIds.has(p.id),
+  );
+
+  const openEdit = () => {
+    setEditName(session.name);
+    setEditVenue(session.venue);
+    setEditPrice(session.ticketPrice);
+    setEditCapacity(session.maxCapacity);
+    setEditTarget(session.targetMatchesPerPlayer);
+    setEditOpen(true);
+  };
+
+  const openHostsEditor = () => {
+    const mh = hosts.find((h) => h.hostRole === "main_host");
+    setMainHostId(mh?.userId ?? hosts[0]?.userId ?? "");
+    const map: typeof subHostIds = {};
+    for (const h of hosts) {
+      if (h.hostRole === "sub_host") {
+        map[h.userId] = {
+          canManagePlayers: h.canManagePlayers,
+          canManageCourts: h.canManageCourts,
+          canManageRotations: h.canManageRotations,
+          canRecordResults: h.canRecordResults,
+          canManagePayments: h.canManagePayments,
+        };
+      }
+    }
+    setSubHostIds(map);
+    setHostsOpen(true);
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Optimistic Conflict Banner */}
+      {conflictMsg ? (
+        <div className="font-mono-tech flex flex-wrap items-center justify-between gap-3 border border-amber-400 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+          <span className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4" />
+            409 CONFLICT: {conflictMsg}
+          </span>
+          <TechButton
+            size="sm"
+            variant="solid"
+            onClick={() => {
+              setConflictMsg(null);
+              void queryClient.invalidateQueries({
+                queryKey: ["session", sessionId],
+              });
+            }}
+          >
+            <RefreshCw className="h-3 w-3" />
+            RELOAD LATEST
+          </TechButton>
+        </div>
+      ) : null}
+
+      {actionError ? (
+        <div className="font-mono-tech border border-rose-300 bg-rose-50 px-4 py-2 text-xs text-rose-700">
+          {actionError}
+        </div>
+      ) : null}
+
+      {/* Header */}
+      <div className="flex flex-col justify-between gap-4 border-b border-[#dde1e7] pb-5 lg:flex-row lg:items-end">
+        <div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <StatusBadge status={session.status} />
+            {session.reclubMeetCode ? (
+              <a
+                href={
+                  session.reclubUrl ||
+                  `https://reclub.co/m/${session.reclubMeetCode}`
+                }
+                target="_blank"
+                rel="noreferrer"
+                className="font-mono-tech inline-flex items-center gap-1 border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-medium tracking-[0.12em] text-amber-800 uppercase hover:border-amber-500"
+              >
+                RECLUB: {session.reclubMeetCode}
+                <ExternalLink className="h-2.5 w-2.5" />
+              </a>
+            ) : null}
+            <span className="font-mono-tech text-[10px] tracking-[0.16em] text-[#5c6370] uppercase">
+              // v{session.version} · {session.sessionDate} ·{" "}
+              {formatTimeShort(session.startTime)}–{formatTimeShort(session.endTime)}
+            </span>
+          </div>
+          <h1 className="mt-2 text-2xl font-bold tracking-tight text-[#0b0c0f] sm:text-3xl">
+            {session.name}
+          </h1>
+          <div className="font-mono-tech mt-1 text-xs text-[#5c6370]">
+            {session.venue} · {formatVnd(session.ticketPrice)} ·{" "}
+            {participantCount}/{session.maxCapacity} PLAYERS · {courts.length}{" "}
+            COURTS
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          {session.status === "draft" ? (
+            <TechButton
+              variant="solid"
+              onClick={() => statusMutation.mutate("open")}
+              disabled={statusMutation.isPending}
+            >
+              OPEN REGISTRATION
+            </TechButton>
+          ) : null}
+          {session.status === "open" ? (
+            <TechButton
+              variant="solid"
+              onClick={() => statusMutation.mutate("in_progress")}
+              disabled={statusMutation.isPending}
+            >
+              START SESSION
+            </TechButton>
+          ) : null}
+          {session.reclubMeetCode && session.status !== "closed" ? (
+            <TechButton variant="bracket" onClick={() => setResyncOpen(true)}>
+              <RefreshCw className="h-3.5 w-3.5" />
+              RE-SYNC FROM RECLUB
+            </TechButton>
+          ) : null}
+          {session.status !== "closed" ? (
+            <TechButton variant="bracket" onClick={openEdit}>
+              EDIT SETTINGS
+            </TechButton>
+          ) : null}
+        </div>
+      </div>
+
+      {/* Tabs */}
+      <div className="font-mono-tech flex flex-wrap gap-1 border-b border-[#dde1e7]">
+        {(
+          [
+            ["overview", "// OVERVIEW & HOSTS"],
+            ["roster", `// ATTENDANCE (${participantCount})`],
+            ["courts", `// COURTS (${courts.length})`],
+            ["rotations", "// MATCHES & ROTATIONS"],
+            ["payments", "// PAYMENTS"],
+            ["close", "// CLOSE"],
+          ] as Array<[TabKey, string]>
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setTab(key)}
+            className={`cursor-pointer px-3 py-2.5 text-[11px] tracking-[0.14em] uppercase transition ${
+              tab === key
+                ? "border-b-2 border-[#0b0c0f] font-semibold text-[#0b0c0f]"
+                : "text-[#5c6370] hover:text-[#0b0c0f]"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {/* Tab Content */}
+      {tab === "overview" ? (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <TechBracketBox className="space-y-4 p-5">
+            <div className="flex items-center justify-between border-b border-[#dde1e7] pb-3">
+              <div className="font-mono-tech flex items-center gap-2 text-xs font-semibold tracking-[0.14em] uppercase">
+                <Shield className="h-4 w-4 text-cyan-600" />
+                ASSIGNED HOSTS & PERMISSIONS
+              </div>
+              {session.status !== "closed" ? (
+                <TechButton size="sm" variant="bracket" onClick={openHostsEditor}>
+                  MANAGE HOSTS
+                </TechButton>
+              ) : null}
+            </div>
+
+            <div className="space-y-3">
+              {hosts.map((h) => (
+                <div
+                  key={h.id}
+                  className="border border-[#dde1e7] bg-white/80 p-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-semibold">{h.fullName}</div>
+                      <div className="font-mono-tech text-[11px] text-[#5c6370]">
+                        {h.email}
+                      </div>
+                    </div>
+                    <StatusBadge status={h.hostRole} />
+                  </div>
+                  <div className="font-mono-tech mt-2 flex flex-wrap gap-2 text-[10px] text-[#5c6370]">
+                    {h.canManagePlayers ? <span>[PLAYERS]</span> : null}
+                    {h.canManageCourts ? <span>[COURTS]</span> : null}
+                    {h.canManageRotations ? <span>[ROTATIONS]</span> : null}
+                    {h.canRecordResults ? <span>[RESULTS]</span> : null}
+                    {h.canManagePayments ? <span>[PAYMENTS]</span> : null}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </TechBracketBox>
+
+          <TechBracketBox className="space-y-4 p-5">
+            <div className="font-mono-tech border-b border-[#dde1e7] pb-3 text-xs font-semibold tracking-[0.14em] uppercase">
+              INITIAL COURTS & WINDOWS
+            </div>
+            <div className="space-y-2">
+              {courts.map((c) => (
+                <div
+                  key={c.id}
+                  className="flex items-center justify-between border border-[#dde1e7] bg-white/80 px-3 py-2.5"
+                >
+                  <span className="text-sm font-semibold">{c.name}</span>
+                  <span className="font-mono-tech text-xs text-[#5c6370]">
+                    {c.availability
+                      .map(
+                        (a) =>
+                          `${formatTimeShort(a.availableFrom)}–${formatTimeShort(a.availableUntil)}`,
+                      )
+                      .join(", ")}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </TechBracketBox>
+        </div>
+      ) : null}
+
+      {tab === "roster" ? (
+        <AttendancePanel
+          session={session}
+          participants={participants}
+          onOpenRegister={() => setRegisterOpen(true)}
+          onConflict={setConflictMsg}
+        />
+      ) : null}
+
+      {tab === "courts" ? (
+        <CourtsPanel
+          session={session}
+          courts={courts}
+          onConflict={setConflictMsg}
+        />
+      ) : null}
+
+      {tab === "rotations" ? (
+        <div className="space-y-8">
+          <QueueBoard
+            session={session}
+            courts={courts}
+            participants={participants}
+            onConflict={setConflictMsg}
+          />
+          <MatchesAndStatsPanel
+            session={session}
+            courts={courts}
+            participants={participants}
+            onConflict={setConflictMsg}
+          />
+        </div>
+      ) : null}
+
+      {tab === "payments" || tab === "close" ? (
+        <TechBracketBox className="p-8 text-center">
+          <Users className="mx-auto h-6 w-6 text-[#5c6370]" />
+          <div className="font-mono-tech mt-3 text-xs tracking-[0.16em] text-[#0b0c0f] uppercase">
+            // SCHEDULED FOR UPCOMING MILESTONE
+          </div>
+          <p className="font-mono-tech mt-1 text-xs text-[#5c6370]">
+            Payments &amp; expenses (M6) and Session Closing (M7) plug into this
+            tab cleanly.
+          </p>
+        </TechBracketBox>
+      ) : null}
+
+      {/* Edit Session Modal */}
+      <Modal
+        open={editOpen}
+        onClose={() => setEditOpen(false)}
+        overline={`SESSION SETTINGS · v${session.version}`}
+        title="Edit Session Details"
+      >
+        <div className="space-y-4">
+          <div>
+            <label className="font-mono-tech block text-[10px] text-[#5c6370] uppercase">
+              NAME
+            </label>
+            <input
+              value={editName}
+              onChange={(e) => setEditName(e.target.value)}
+              className="mt-1 w-full border border-[#dde1e7] px-3 py-2 text-sm"
+            />
+          </div>
+          <div>
+            <label className="font-mono-tech block text-[10px] text-[#5c6370] uppercase">
+              VENUE
+            </label>
+            <input
+              value={editVenue}
+              onChange={(e) => setEditVenue(e.target.value)}
+              className="mt-1 w-full border border-[#dde1e7] px-3 py-2 text-sm"
+            />
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="font-mono-tech block text-[10px] text-[#5c6370] uppercase">
+                PRICE (VND)
+              </label>
+              <input
+                type="number"
+                value={editPrice}
+                onChange={(e) => setEditPrice(Number(e.target.value))}
+                className="font-mono-tech mt-1 w-full border border-[#dde1e7] px-3 py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="font-mono-tech block text-[10px] text-[#5c6370] uppercase">
+                CAPACITY
+              </label>
+              <input
+                type="number"
+                value={editCapacity}
+                onChange={(e) => setEditCapacity(Number(e.target.value))}
+                className="font-mono-tech mt-1 w-full border border-[#dde1e7] px-3 py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="font-mono-tech block text-[10px] text-[#5c6370] uppercase">
+                TARGET MATCHES
+              </label>
+              <input
+                type="number"
+                value={editTarget}
+                onChange={(e) => setEditTarget(Number(e.target.value))}
+                className="font-mono-tech mt-1 w-full border border-[#dde1e7] px-3 py-2 text-xs"
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <TechButton variant="ghost" onClick={() => setEditOpen(false)}>
+              CANCEL
+            </TechButton>
+            <TechButton
+              variant="solid"
+              onClick={() => updateSessionMutation.mutate()}
+              disabled={updateSessionMutation.isPending}
+            >
+              SAVE SETTINGS
+            </TechButton>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Register Player Modal */}
+      <Modal
+        open={registerOpen}
+        onClose={() => setRegisterOpen(false)}
+        overline="SESSION ROSTER"
+        title="Register Player into Session"
+      >
+        <div className="space-y-4">
+          <div>
+            <label className="font-mono-tech block text-[10px] text-[#5c6370] uppercase">
+              SELECT PLAYER
+            </label>
+            <select
+              value={selectedPlayerId}
+              onChange={(e) => setSelectedPlayerId(e.target.value)}
+              className="font-mono-tech mt-1 w-full border border-[#dde1e7] bg-white px-3 py-2 text-xs"
+            >
+              <option value="">-- Choose a player --</option>
+              {availablePlayers.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.fullName} {p.reclubId ? `(${p.reclubId})` : ""}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="font-mono-tech block text-[10px] text-[#5c6370] uppercase">
+              REGISTRATION TYPE
+            </label>
+            <select
+              value={regType}
+              onChange={(e) =>
+                setRegType(e.target.value as "registered" | "walk_in")
+              }
+              className="font-mono-tech mt-1 w-full border border-[#dde1e7] bg-white px-3 py-2 text-xs"
+            >
+              <option value="registered">Registered (Pending check-in)</option>
+              <option value="walk_in">Walk-in (Auto checked-in)</option>
+            </select>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <TechButton variant="ghost" onClick={() => setRegisterOpen(false)}>
+              CANCEL
+            </TechButton>
+            <TechButton
+              variant="solid"
+              disabled={!selectedPlayerId || registerMutation.isPending}
+              onClick={() => registerMutation.mutate()}
+            >
+              REGISTER PLAYER
+            </TechButton>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Manage Hosts Modal */}
+      <Modal
+        open={hostsOpen}
+        onClose={() => setHostsOpen(false)}
+        overline="HOST PERMISSIONS"
+        title="Assign Main Host & Sub-hosts"
+        maxWidthClass="max-w-2xl"
+      >
+        <div className="space-y-4">
+          <div>
+            <label className="font-mono-tech block text-[10px] text-[#5c6370] uppercase">
+              MAIN HOST
+            </label>
+            <select
+              value={mainHostId}
+              onChange={(e) => setMainHostId(e.target.value)}
+              className="font-mono-tech mt-1 w-full border border-[#dde1e7] bg-white px-3 py-2 text-xs"
+            >
+              {(allHostsData?.hosts ?? []).map((h) => (
+                <option key={h.id} value={h.id}>
+                  {h.fullName} ({h.email})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="space-y-2">
+            <div className="font-mono-tech text-[10px] text-[#5c6370] uppercase">
+              SUB-HOSTS
+            </div>
+            {(allHostsData?.hosts ?? [])
+              .filter((h) => h.id !== mainHostId)
+              .map((h) => {
+                const perms = subHostIds[h.id];
+                return (
+                  <div key={h.id} className="border border-[#dde1e7] p-3">
+                    <label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(perms)}
+                        onChange={(e) => {
+                          setSubHostIds((prev) => {
+                            const next = { ...prev };
+                            if (!e.target.checked) {
+                              delete next[h.id];
+                            } else {
+                              next[h.id] = {
+                                canManagePlayers: true,
+                                canManageCourts: false,
+                                canManageRotations: true,
+                                canRecordResults: true,
+                                canManagePayments: false,
+                              };
+                            }
+                            return next;
+                          });
+                        }}
+                      />
+                      <span>{h.fullName}</span>
+                    </label>
+                    {perms ? (
+                      <div className="font-mono-tech mt-2 flex flex-wrap gap-3 pl-5 text-[11px]">
+                        {(
+                          [
+                            ["canManagePlayers", "Players"],
+                            ["canManageCourts", "Courts"],
+                            ["canManageRotations", "Rotations"],
+                            ["canRecordResults", "Results"],
+                            ["canManagePayments", "Payments"],
+                          ] as const
+                        ).map(([k, lbl]) => (
+                          <label key={k} className="flex items-center gap-1">
+                            <input
+                              type="checkbox"
+                              checked={perms[k]}
+                              onChange={() =>
+                                setSubHostIds((prev) => ({
+                                  ...prev,
+                                  [h.id]: {
+                                    ...prev[h.id],
+                                    [k]: !prev[h.id][k],
+                                  },
+                                }))
+                              }
+                            />
+                            {lbl}
+                          </label>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <TechButton variant="ghost" onClick={() => setHostsOpen(false)}>
+              CANCEL
+            </TechButton>
+            <TechButton
+              variant="solid"
+              disabled={replaceHostsMutation.isPending}
+              onClick={() => replaceHostsMutation.mutate()}
+            >
+              SAVE HOSTS
+            </TechButton>
+          </div>
+        </div>
+      </Modal>
+
+      <ReclubResyncModal
+        open={resyncOpen}
+        onClose={() => setResyncOpen(false)}
+        sessionId={sessionId}
+        sessionVersion={session.version}
+        onConflict={setConflictMsg}
+      />
+    </div>
+  );
+}
