@@ -9,6 +9,8 @@
   --line-hairline: #dde1e7;
   --accent-cyan: #06b6d4;
   --accent-violet: #7c3aed;
+  --font-sans: "Space Grotesk Variable";
+  --font-mono: "JetBrains Mono Variable";
 }
 
 @layer base {
