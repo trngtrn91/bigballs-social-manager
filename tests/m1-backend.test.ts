@@ -247,6 +247,19 @@ describe("Milestone 1: DB Schema, Seed, Auth & RBAC", () => {
     expect(dashJson.totalPlayers).toBeGreaterThanOrEqual(20);
     expect(dashJson.activeSessions.length).toBeGreaterThanOrEqual(1);
     expect(dashJson.upcomingSessions.length).toBeGreaterThanOrEqual(1);
+
+    // Regression: foreign Bearer header (e.g., Netlify Private SSO) must fall back to valid bb_token cookie
+    const ssoShadowRes = await getDashboardRoute(
+      new NextRequest("http://127.0.0.1:3000/api/dashboard", {
+        headers: {
+          authorization: "Bearer external.netlify.sso.token",
+          cookie: `bb_token=${loginJson.token}`,
+        },
+      }),
+    );
+    expect(ssoShadowRes.status).toBe(200);
+    const ssoShadowJson = await ssoShadowRes.json();
+    expect(ssoShadowJson.currency).toBe("VND");
   });
 
   it("enforces Admin vs Main Host vs Sub-host permissions and closed-session lock", async () => {
