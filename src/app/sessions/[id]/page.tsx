@@ -1,7 +1,14 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, ExternalLink, RefreshCw, Shield, Users } from "lucide-react";
+import {
+  AlertCircle,
+  ExternalLink,
+  RefreshCw,
+  Shield,
+  Sun,
+  Users,
+} from "lucide-react";
 import { useParams } from "next/navigation";
 import { useState } from "react";
 import { AttendancePanel } from "@/components/attendance/AttendancePanel";
@@ -13,6 +20,7 @@ import { Modal } from "@/components/ui/Modal";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { TechBracketBox } from "@/components/ui/TechBracketBox";
 import { TechButton } from "@/components/ui/TechButton";
+import { useWakeLock } from "@/hooks/useWakeLock";
 import {
   ClientApiError,
   apiFetch,
@@ -32,6 +40,7 @@ export default function SessionWorkspacePage() {
   const params = useParams<{ id: string }>();
   const sessionId = params.id;
   const queryClient = useQueryClient();
+  const wakeLock = useWakeLock();
 
   const [tab, setTab] = useState<TabKey>("overview");
   const [conflictMsg, setConflictMsg] = useState<string | null>(null);
@@ -333,11 +342,21 @@ export default function SessionWorkspacePage() {
               EDIT SETTINGS
             </TechButton>
           ) : null}
+          {wakeLock.isSupported ? (
+            <TechButton
+              variant={wakeLock.isActive ? "solid" : "bracket"}
+              onClick={() => void wakeLock.toggle()}
+              title="Prevent iPad screen from auto-locking during live matches"
+            >
+              <Sun className="h-3.5 w-3.5" />
+              {wakeLock.isActive ? "AWAKE ON" : "KEEP AWAKE"}
+            </TechButton>
+          ) : null}
         </div>
       </div>
 
       {/* Tabs */}
-      <div className="font-mono-tech flex flex-wrap gap-1 border-b border-[#dde1e7]">
+      <div className="font-mono-tech flex gap-1 overflow-x-auto border-b border-[#dde1e7] whitespace-nowrap">
         {(
           [
             ["overview", "// OVERVIEW & HOSTS"],

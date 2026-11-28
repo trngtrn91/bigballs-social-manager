@@ -136,6 +136,7 @@ export function SkillTierPicker({
       aria-label="Skill tier color"
       onClick={(e) => e.stopPropagation()}
       onPointerDown={(e) => e.stopPropagation()}
+      onTouchStart={(e) => e.stopPropagation()}
     >
       {SKILL_TIER_ORDER.map((tier) => {
         const meta = SKILL_TIER_META[tier];
@@ -151,8 +152,8 @@ export function SkillTierPicker({
               e.stopPropagation();
               if (!active) onChange(tier);
             }}
-            className={`font-mono-tech inline-flex cursor-pointer items-center gap-1 border transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-              compact ? "px-1.5 py-0.5 text-[9px]" : "px-2 py-0.5 text-[10px]"
+            className={`font-mono-tech inline-flex min-h-[32px] cursor-pointer items-center gap-1 border transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+              compact ? "px-2 py-1 text-[9px]" : "px-2.5 py-1 text-[10px]"
             } font-semibold tracking-[0.08em] uppercase ${
               active ? meta.activeClass : meta.idleClass
             }`}
@@ -195,7 +196,8 @@ export function SkillTierCycleButton({
         onChange(nextTier);
       }}
       onPointerDown={(e) => e.stopPropagation()}
-      className={`font-mono-tech inline-flex shrink-0 cursor-pointer items-center gap-1 border px-2 py-1 text-[10px] font-bold tracking-[0.08em] uppercase transition hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-50 ${meta.pillClass}`}
+      onTouchStart={(e) => e.stopPropagation()}
+      className={`font-mono-tech inline-flex min-h-[36px] min-w-[40px] shrink-0 cursor-pointer items-center justify-center gap-1 border px-2.5 py-1.5 text-[10px] font-bold tracking-[0.08em] uppercase transition hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-50 ${meta.pillClass}`}
     >
       <span className={`inline-block h-2 w-2 rounded-full ${meta.dotClass}`} />
       {meta.shortLabel}

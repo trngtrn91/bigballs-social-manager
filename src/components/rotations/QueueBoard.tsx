@@ -1,27 +1,31 @@
 "use client";
 
+import {
+  DndContext,
+  DragOverlay,
+  MouseSensor,
+  TouchSensor,
+  pointerWithin,
+  rectIntersection,
+  useDraggable,
+  useDroppable,
+  useSensor,
+  useSensors,
+  type CollisionDetection,
+  type DragEndEvent,
+  type DragStartEvent,
+} from "@dnd-kit/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   Check,
-  GripVertical,
   Play,
   Search,
   Trash2,
   Users,
   X,
 } from "lucide-react";
-
-function normalizeSearchText(raw: string): string {
-  return raw
-    .replace(/đ/g, "d")
-    .replace(/Đ/g, "d")
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .trim();
-}
-import { useMemo, useState, type DragEvent } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { PlayerAvatar } from "@/components/players/PlayerAvatar";
 import {
   SKILL_TIER_META,
@@ -52,6 +56,16 @@ import type {
   SessionStatsDto,
 } from "@/types/api";
 
+function normalizeSearchText(raw: string): string {
+  return raw
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "d")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
 type DragPayload =
   | { source: "pool"; playerId: string }
   | {
@@ -60,6 +74,42 @@ type DragPayload =
       slotIndex: 0 | 1 | 2 | 3;
       playerId: string;
     };
+
+type DropData =
+  | { kind: "slot"; queue: SessionQueueDto; slotIndex: 0 | 1 | 2 | 3 }
+  | { kind: "tier"; tier: PlayerSkillTier }
+  | { kind: "pool" };
+
+interface PlayerBoardInfo {
+  playerId: string;
+  fullName: string;
+  sex: PlayerSex | null;
+  skillTier: PlayerSkillTier;
+  avatarUrl: string | null;
+  isMember: boolean;
+  noShowCount: number;
+  matchesPlayed: number;
+  previousPartners: string[];
+  partnerCounts: Record<string, number>;
+}
+
+const queueBoardCollision: CollisionDetection = (args) => {
+  const pointerHits = pointerWithin(args);
+  if (pointerHits.length > 0) {
+    const slotHit = pointerHits.filter((c) => String(c.id).startsWith("qdrop:"));
+    if (slotHit.length > 0) return slotHit;
+    const tierHit = pointerHits.filter((c) => String(c.id).startsWith("tier:"));
+    if (tierHit.length > 0) return tierHit;
+    return pointerHits;
+  }
+
+  const rectHits = rectIntersection(args);
+  const slotRect = rectHits.filter((c) => String(c.id).startsWith("qdrop:"));
+  if (slotRect.length > 0) return slotRect;
+  const tierRect = rectHits.filter((c) => String(c.id).startsWith("tier:"));
+  if (tierRect.length > 0) return tierRect;
+  return rectHits;
+};
 
 function NoShowBadge({ count }: { count: number }) {
   if (count <= 0) return null;
@@ -76,6 +126,233 @@ function NoShowBadge({ count }: { count: number }) {
     >
       NO-SHOWS: {count}
     </span>
+  );
+}
+
+function DroppablePoolZone({
+  children,
+}: {
+  children: ReactNode;
+}) {
+  const { setNodeRef } = useDroppable({
+    id: "pool-zone",
+    data: { kind: "pool" } satisfies DropData,
+  });
+
+  return <div ref={setNodeRef}>{children}</div>;
+}
+
+function DroppableTierLane({
+  tier,
+  isClosed,
+  isPoolDragging,
+  children,
+}: {
+  tier: PlayerSkillTier;
+  isClosed: boolean;
+  isPoolDragging: boolean;
+  children: (isDropOver: boolean) => ReactNode;
+}) {
+  const { setNodeRef, isOver } = useDroppable({
+    id: `tier:${tier}`,
+    disabled: isClosed,
+    data: { kind: "tier", tier } satisfies DropData,
+  });
+
+  const isDropOver = isOver && isPoolDragging && !isClosed;
+  const dropHighlight = isDropOver
+    ? tier === "green"
+      ? "ring-2 ring-emerald-500 bg-emerald-50/50"
+      : tier === "red"
+        ? "ring-2 ring-rose-500 bg-rose-50/50"
+        : "ring-2 ring-orange-500 bg-orange-50/50"
+    : "bg-[#f8f9fb]";
+
+  return (
+    <div
+      ref={setNodeRef}
+      className={`flex flex-col border border-[#dde1e7] transition ${dropHighlight}`}
+    >
+      {children(isDropOver)}
+    </div>
+  );
+}
+
+function DraggablePoolCard({
+  player,
+  isClosed,
+  inActiveTarget,
+  isBusy,
+  onQuickAdd,
+  children,
+}: {
+  player: PlayerBoardInfo;
+  isClosed: boolean;
+  inActiveTarget: boolean;
+  isBusy: boolean;
+  onQuickAdd: () => void;
+  children: ReactNode;
+}) {
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
+    id: `pool:${player.playerId}`,
+    disabled: isClosed,
+    data: { source: "pool", playerId: player.playerId } satisfies DragPayload,
+  });
+
+  return (
+    <div
+      ref={setNodeRef}
+      {...attributes}
+      {...listeners}
+      onClick={onQuickAdd}
+      className={`no-touch-callout flex cursor-pointer items-start justify-between gap-2 border px-2 py-2 transition active:scale-[0.99] lg:px-2.5 ${
+        isDragging ? "opacity-40" : ""
+      } ${
+        inActiveTarget
+          ? "border-cyan-600 bg-cyan-50/70"
+          : isBusy
+            ? "border-[#dde1e7] bg-[#f1f3f6] opacity-85 hover:border-[#0b0c0f] hover:opacity-100"
+            : "border-[#cfd5df] bg-white hover:border-[#0b0c0f] hover:bg-white"
+      }`}
+    >
+      {children}
+    </div>
+  );
+}
+
+function QueueSlotTile({
+  queue,
+  slotIdx,
+  teamLabel,
+  pid,
+  info,
+  isClosed,
+  isSwapSelected,
+  hasSelectedSlot,
+  isActiveTarget,
+  isLive,
+  onTap,
+  onClear,
+}: {
+  queue: SessionQueueDto;
+  slotIdx: 0 | 1 | 2 | 3;
+  teamLabel: string;
+  pid: string | null;
+  info: PlayerBoardInfo | null;
+  isClosed: boolean;
+  isSwapSelected: boolean;
+  hasSelectedSlot: boolean;
+  isActiveTarget: boolean;
+  isLive: boolean;
+  onTap: () => void;
+  onClear: () => void;
+}) {
+  const { setNodeRef: setDropRef, isOver } = useDroppable({
+    id: `qdrop:${queue.id}:${slotIdx}`,
+    disabled: isClosed,
+    data: {
+      kind: "slot",
+      queue,
+      slotIndex: slotIdx,
+    } satisfies DropData,
+  });
+
+  const {
+    attributes,
+    listeners,
+    setNodeRef: setDragRef,
+    isDragging,
+  } = useDraggable({
+    id: `qdrag:${queue.id}:${slotIdx}`,
+    disabled: !pid || isClosed,
+    data: {
+      source: "queue",
+      queueId: queue.id,
+      slotIndex: slotIdx,
+      playerId: pid ?? "",
+    } satisfies DragPayload,
+  });
+
+  const setNodeRef = (node: HTMLElement | null) => {
+    setDropRef(node);
+    setDragRef(node);
+  };
+
+  return (
+    <div
+      ref={setNodeRef}
+      {...attributes}
+      {...listeners}
+      onClick={onTap}
+      className={`no-touch-callout flex min-h-[44px] min-w-0 items-center justify-between gap-1 overflow-hidden border px-1.5 py-1 text-xs transition ${
+        isDragging ? "opacity-40" : ""
+      } ${
+        isOver && !isClosed
+          ? "border-cyan-600 bg-cyan-50 ring-2 ring-cyan-500/60"
+          : isSwapSelected
+            ? "cursor-pointer border-cyan-600 bg-cyan-50 ring-1 ring-cyan-500"
+            : pid
+              ? "cursor-pointer border-[#0b0c0f]/35 bg-[#f4f5f7] hover:border-[#0b0c0f]"
+              : hasSelectedSlot
+                ? "cursor-pointer border-dashed border-cyan-500 bg-cyan-50/40"
+                : isActiveTarget
+                  ? "cursor-pointer border-dashed border-cyan-500/70 bg-cyan-50/20"
+                  : "cursor-pointer border-dashed border-[#dde1e7] bg-white hover:border-[#0b0c0f]/40"
+      }`}
+    >
+      {info ? (
+        <>
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <PlayerAvatar
+              avatarUrl={info.avatarUrl}
+              fullName={info.fullName}
+              sex={info.sex}
+              size="sm"
+            />
+            <div className="min-w-0 flex-1">
+              <div className="truncate font-semibold text-[#0b0c0f]">
+                {info.fullName}
+              </div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-1">
+                <span className="font-mono-tech text-[9px] text-[#5c6370]">
+                  M:{info.matchesPlayed}
+                </span>
+                <SexBadge sex={info.sex} />
+                <SkillTierBadge tier={info.skillTier} compact />
+                {isLive ? (
+                  <span className="font-mono-tech border border-emerald-300 bg-emerald-50 px-1 py-0.5 text-[8px] font-semibold text-emerald-800 uppercase">
+                    ON COURT
+                  </span>
+                ) : null}
+              </div>
+            </div>
+          </div>
+          {!isClosed ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onClear();
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              className="-mr-0.5 flex min-h-[34px] min-w-[26px] shrink-0 cursor-pointer items-center justify-center text-[#5c6370] hover:text-rose-600"
+              aria-label="Remove from queue"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          ) : null}
+        </>
+      ) : (
+        <span className="font-mono-tech text-[10px] text-[#5c6370]">
+          {hasSelectedSlot
+            ? `SWAP (${teamLabel})`
+            : isActiveTarget
+              ? `+ TAP BELOW (${teamLabel})`
+              : teamLabel}
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -97,7 +374,7 @@ export function QueueBoard({
   const [poolSearch, setPoolSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "idle">("all");
   const [sexFilter, setSexFilter] = useState<"all" | "male" | "female">("all");
-  const [dragOverTier, setDragOverTier] = useState<PlayerSkillTier | null>(null);
+  const [activeDrag, setActiveDrag] = useState<DragPayload | null>(null);
   const [activeQueueId, setActiveQueueId] = useState<string | null>(null);
   const [selectedSlot, setSelectedSlot] = useState<{
     queueId: string;
@@ -114,6 +391,15 @@ export function QueueBoard({
   const [inlineScores, setInlineScores] = useState<
     Record<string, { t1: string; t2: string }>
   >({});
+
+  const sensors = useSensors(
+    useSensor(MouseSensor, {
+      activationConstraint: { distance: 6 },
+    }),
+    useSensor(TouchSensor, {
+      activationConstraint: { delay: 180, tolerance: 8 },
+    }),
+  );
 
   const { data: queuesData } = useQuery({
     queryKey: ["session", session.id, "queues"],
@@ -168,21 +454,7 @@ export function QueueBoard({
   );
 
   const playerInfoMap = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        playerId: string;
-        fullName: string;
-        sex: PlayerSex | null;
-        skillTier: PlayerSkillTier;
-        avatarUrl: string | null;
-        isMember: boolean;
-        noShowCount: number;
-        matchesPlayed: number;
-        previousPartners: string[];
-        partnerCounts: Record<string, number>;
-      }
-    >();
+    const map = new Map<string, PlayerBoardInfo>();
     for (const p of participants) {
       const st = statsById.get(p.playerId);
       map.set(p.playerId, {
@@ -240,8 +512,7 @@ export function QueueBoard({
     return participants
       .filter(
         (p) =>
-          p.attendanceStatus === "checked_in" &&
-          !p.pausedForRotation,
+          p.attendanceStatus === "checked_in" && !p.pausedForRotation,
       )
       .map((p) => playerInfoMap.get(p.playerId)!)
       .filter(Boolean)
@@ -274,10 +545,17 @@ export function QueueBoard({
       if (sexFilter !== "all" && p.sex !== sexFilter) return false;
       return true;
     });
-  }, [availablePool, poolSearch, statusFilter, sexFilter, livePlayerIds, queuedPlayerIds]);
+  }, [
+    availablePool,
+    poolSearch,
+    statusFilter,
+    sexFilter,
+    livePlayerIds,
+    queuedPlayerIds,
+  ]);
 
   const playersByTier = useMemo(() => {
-    const grouped: Record<PlayerSkillTier, typeof filteredPool> = {
+    const grouped: Record<PlayerSkillTier, PlayerBoardInfo[]> = {
       green: [],
       red: [],
       orange: [],
@@ -453,20 +731,6 @@ export function QueueBoard({
     onError: (err) => handleMutationError(err, "Failed to finish match"),
   });
 
-  const startDrag = (e: DragEvent, payload: DragPayload) => {
-    e.dataTransfer.setData("application/json", JSON.stringify(payload));
-    e.dataTransfer.effectAllowed = "move";
-  };
-
-  const readDragPayload = (e: DragEvent): DragPayload | null => {
-    try {
-      const raw = e.dataTransfer.getData("application/json");
-      return raw ? (JSON.parse(raw) as DragPayload) : null;
-    } catch {
-      return null;
-    }
-  };
-
   const placeInSlot = (
     targetQueue: SessionQueueDto,
     slotIndex: 0 | 1 | 2 | 3,
@@ -479,7 +743,6 @@ export function QueueBoard({
         string | null,
         string | null,
       ];
-      // Prevent duplicate within same queue by moving if already there
       const existingIdx = nextSlots.indexOf(playerId);
       if (existingIdx !== -1 && existingIdx !== slotIndex) {
         nextSlots[existingIdx] = nextSlots[slotIndex];
@@ -621,918 +884,897 @@ export function QueueBoard({
     }
   };
 
-  const handleDropOnTierLane = (
-    e: DragEvent,
-    targetTier: PlayerSkillTier,
-  ) => {
-    e.preventDefault();
-    setDragOverTier(null);
-    if (isClosed) return;
-    const payload = readDragPayload(e);
-    if (!payload) return;
-    if (payload.source === "pool") {
-      e.stopPropagation();
-      const currentTier = playerInfoMap.get(payload.playerId)?.skillTier;
-      if (currentTier && currentTier !== targetTier) {
-        updateSkillTierMutation.mutate({
-          playerId: payload.playerId,
-          skillTier: targetTier,
-        });
-      }
+  const handleDragStart = (event: DragStartEvent) => {
+    const payload = event.active.data.current as DragPayload | undefined;
+    if (payload) {
+      setActiveDrag(payload);
     }
   };
 
-  const handleDropOnSlot = (
-    e: DragEvent,
-    targetQueue: SessionQueueDto,
-    slotIndex: 0 | 1 | 2 | 3,
-  ) => {
-    e.preventDefault();
+  const handleDragEnd = (event: DragEndEvent) => {
+    setActiveDrag(null);
     if (isClosed) return;
-    const payload = readDragPayload(e);
-    if (!payload) return;
 
-    if (payload.source === "pool") {
-      placeInSlot(targetQueue, slotIndex, payload.playerId);
-    } else {
-      const fromQueue = queues.find((q) => q.id === payload.queueId);
-      if (fromQueue) {
-        swapWithRepeatCheck(fromQueue, payload.slotIndex, targetQueue, slotIndex);
+    const payload = event.active.data.current as DragPayload | undefined;
+    const over = event.over;
+    if (!payload || !over) return;
+
+    const overData = over.data.current as DropData | undefined;
+    if (!overData) return;
+
+    if (overData.kind === "slot") {
+      if (payload.source === "pool") {
+        placeInSlot(overData.queue, overData.slotIndex, payload.playerId);
       } else {
-        swapMutation.mutate({
-          fromQueueId: payload.queueId,
-          fromSlot: payload.slotIndex,
-          toQueueId: targetQueue.id,
-          toSlot: slotIndex,
-        });
+        if (
+          payload.queueId === overData.queue.id &&
+          payload.slotIndex === overData.slotIndex
+        ) {
+          return;
+        }
+        const fromQueue = queues.find((q) => q.id === payload.queueId);
+        if (fromQueue) {
+          swapWithRepeatCheck(
+            fromQueue,
+            payload.slotIndex,
+            overData.queue,
+            overData.slotIndex,
+          );
+        } else {
+          swapMutation.mutate({
+            fromQueueId: payload.queueId,
+            fromSlot: payload.slotIndex,
+            toQueueId: overData.queue.id,
+            toSlot: overData.slotIndex,
+          });
+        }
+      }
+      return;
+    }
+
+    if (overData.kind === "tier") {
+      if (payload.source === "pool") {
+        const currentTier = playerInfoMap.get(payload.playerId)?.skillTier;
+        if (currentTier && currentTier !== overData.tier) {
+          updateSkillTierMutation.mutate({
+            playerId: payload.playerId,
+            skillTier: overData.tier,
+          });
+        }
+      } else {
+        const srcQueue = queues.find((q) => q.id === payload.queueId);
+        if (srcQueue) {
+          clearSlot(srcQueue, payload.slotIndex);
+        }
+      }
+      return;
+    }
+
+    if (overData.kind === "pool" && payload.source === "queue") {
+      const srcQueue = queues.find((q) => q.id === payload.queueId);
+      if (srcQueue) {
+        clearSlot(srcQueue, payload.slotIndex);
       }
     }
   };
 
-  const handleDropOnPool = (e: DragEvent) => {
-    e.preventDefault();
-    if (isClosed) return;
-    const payload = readDragPayload(e);
-    if (!payload || payload.source !== "queue") return;
-    const srcQueue = queues.find((q) => q.id === payload.queueId);
-    if (!srcQueue) return;
-    clearSlot(srcQueue, payload.slotIndex);
-  };
+  const draggedInfo = activeDrag
+    ? playerInfoMap.get(activeDrag.playerId) ?? null
+    : null;
 
   return (
-    <div className="space-y-6">
-      {/* Header Status Strip */}
-      <TechBracketBox className="p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="font-mono-tech text-[10px] tracking-[0.16em] text-[#5c6370] uppercase">
-              // MANUAL STAGING RACK · 6 READY QUEUES · FLEXIBLE PRE-QUEUEING
-            </div>
-            <div className="mt-1 text-sm font-semibold text-[#0b0c0f]">
-              <span className="font-mono-tech text-cyan-700">
-                {availablePool.length}
-              </span>{" "}
-              CHECKED-IN ·{" "}
-              <span className="font-mono-tech text-violet-700">
-                {queuedPlayerIds.size}
-              </span>{" "}
-              STAGED ·{" "}
-              <span className="font-mono-tech text-emerald-700">
-                {liveMatches.length}
-              </span>{" "}
-              LIVE COURTS ({freeEnabledCourts.length} FREE) ·{" "}
-              <span className="font-mono-tech text-[#0b0c0f]">
-                {statsData?.totalCompletedMatches ?? 0}
-              </span>{" "}
-              PLAYED ·{" "}
-              <span className="font-mono-tech text-[#0b0c0f]">
-                AVG {statsData?.averageMatchesPerPlayer ?? 0}
-              </span>{" "}
-              ·{" "}
-              <span className="font-mono-tech text-amber-700">
-                {statsData?.playersBelowTarget ?? 0} BELOW TARGET ({targetMatches})
-              </span>
-            </div>
-          </div>
-
-          <div className="font-mono-tech flex flex-wrap items-center gap-2 text-[11px] text-[#5c6370]">
-            {selectedSlot ? (
-              <>
-                <span className="border border-cyan-500 bg-cyan-50 px-2 py-0.5 font-semibold text-cyan-900">
-                  SWAP: {playerInfoMap.get(selectedSlot.playerId)?.fullName} —
-                  TAP ANY SLOT
+    <DndContext
+      sensors={sensors}
+      collisionDetection={queueBoardCollision}
+      onDragStart={handleDragStart}
+      onDragEnd={handleDragEnd}
+      onDragCancel={() => setActiveDrag(null)}
+    >
+      <div className="space-y-6">
+        {/* Header Status Strip */}
+        <TechBracketBox className="p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="font-mono-tech text-[10px] tracking-[0.16em] text-[#5c6370] uppercase">
+                // MANUAL STAGING RACK · 6 READY QUEUES · FLEXIBLE PRE-QUEUEING
+              </div>
+              <div className="mt-1 text-sm font-semibold text-[#0b0c0f]">
+                <span className="font-mono-tech text-cyan-700">
+                  {availablePool.length}
+                </span>{" "}
+                CHECKED-IN ·{" "}
+                <span className="font-mono-tech text-violet-700">
+                  {queuedPlayerIds.size}
+                </span>{" "}
+                STAGED ·{" "}
+                <span className="font-mono-tech text-emerald-700">
+                  {liveMatches.length}
+                </span>{" "}
+                LIVE COURTS ({freeEnabledCourts.length} FREE) ·{" "}
+                <span className="font-mono-tech text-[#0b0c0f]">
+                  {statsData?.totalCompletedMatches ?? 0}
+                </span>{" "}
+                PLAYED ·{" "}
+                <span className="font-mono-tech text-[#0b0c0f]">
+                  AVG {statsData?.averageMatchesPerPlayer ?? 0}
+                </span>{" "}
+                ·{" "}
+                <span className="font-mono-tech text-amber-700">
+                  {statsData?.playersBelowTarget ?? 0} BELOW TARGET (
+                  {targetMatches})
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setSelectedSlot(null)}
-                  className="cursor-pointer text-[#5c6370] underline hover:text-[#0b0c0f]"
+              </div>
+            </div>
+
+            <div className="font-mono-tech flex flex-wrap items-center gap-2 text-[11px] text-[#5c6370]">
+              {selectedSlot ? (
+                <>
+                  <span className="border border-cyan-500 bg-cyan-50 px-2 py-0.5 font-semibold text-cyan-900">
+                    SWAP: {playerInfoMap.get(selectedSlot.playerId)?.fullName}{" "}
+                    — TAP ANY SLOT
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedSlot(null)}
+                    className="min-h-[32px] cursor-pointer px-2 text-[#5c6370] underline hover:text-[#0b0c0f]"
+                  >
+                    CANCEL
+                  </button>
+                </>
+              ) : effectiveActiveQueue ? (
+                <span>
+                  TAP ANY PLAYER BELOW TO ADD TO{" "}
+                  <strong className="text-cyan-700">
+                    QUEUE {effectiveActiveQueue.queueNumber}
+                  </strong>{" "}
+                  · HOLD &amp; DRAG TO MOVE/COLOR
+                </span>
+              ) : (
+                "TAP OR HOLD & DRAG PLAYERS INTO QUEUES"
+              )}
+            </div>
+          </div>
+        </TechBracketBox>
+
+        {boardError ? (
+          <div className="font-mono-tech border border-rose-300 bg-rose-50 px-4 py-2 text-xs text-rose-700">
+            {boardError}
+          </div>
+        ) : null}
+
+        {/* Top Row: Live Courts Grid (3x2 on iPad Landscape lg+) */}
+        <div className="space-y-2.5">
+          <div className="font-mono-tech text-xs font-semibold tracking-[0.14em] text-[#0b0c0f] uppercase">
+            // LIVE COURTS ({courts.length})
+          </div>
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+            {courts.map((court) => {
+              const activeMatch = liveMatchByCourt.get(court.id);
+              const t1 = activeMatch
+                ? activeMatch.players.filter((p) => p.teamNumber === 1)
+                : [];
+              const t2 = activeMatch
+                ? activeMatch.players.filter((p) => p.teamNumber === 2)
+                : [];
+              const scoreVal = activeMatch
+                ? inlineScores[activeMatch.id] ?? { t1: "", t2: "" }
+                : { t1: "", t2: "" };
+
+              return (
+                <TechBracketBox
+                  key={court.id}
+                  className={`space-y-3 p-4 ${
+                    activeMatch
+                      ? "border-cyan-500/70 bg-white"
+                      : "bg-white/75"
+                  }`}
                 >
-                  CANCEL
-                </button>
-              </>
-            ) : effectiveActiveQueue ? (
-              <span>
-                TAP ANY PLAYER CHIP BELOW TO ADD TO{" "}
-                <strong className="text-cyan-700">
-                  QUEUE {effectiveActiveQueue.queueNumber}
-                </strong>{" "}
-                (OR DRAG &amp; DROP)
-              </span>
-            ) : (
-              "DRAG OR TAP PLAYERS INTO QUEUES"
-            )}
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-bold text-[#0b0c0f]">
+                        {court.name}
+                      </div>
+                      <div className="font-mono-tech text-[10px] text-[#5c6370]">
+                        {court.availability
+                          .map(
+                            (a) =>
+                              `${formatTimeShort(a.availableFrom)}–${formatTimeShort(a.availableUntil)}`,
+                          )
+                          .join(", ")}
+                      </div>
+                    </div>
+                    {activeMatch ? (
+                      <StatusBadge
+                        status="in_progress"
+                        label={`LIVE #${activeMatch.matchNumber}`}
+                      />
+                    ) : !court.isEnabled ? (
+                      <StatusBadge status="closed" label="PAUSED" />
+                    ) : (
+                      <StatusBadge status="open" label="FREE" />
+                    )}
+                  </div>
+
+                  {activeMatch ? (
+                    <div className="space-y-3 border-t border-[#dde1e7] pt-3">
+                      <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 text-xs">
+                        <div className="min-w-0">
+                          <div className="font-mono-tech text-[9px] text-[#5c6370] uppercase">
+                            TEAM 1
+                          </div>
+                          {t1.map((mp) => (
+                            <div key={mp.id} className="truncate font-semibold">
+                              {mp.fullName}
+                            </div>
+                          ))}
+                        </div>
+                        <span className="font-mono-tech text-[10px] font-bold text-[#5c6370]">
+                          VS
+                        </span>
+                        <div className="min-w-0 text-right">
+                          <div className="font-mono-tech text-[9px] text-[#5c6370] uppercase">
+                            TEAM 2
+                          </div>
+                          {t2.map((mp) => (
+                            <div key={mp.id} className="truncate font-semibold">
+                              {mp.fullName}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      {!isClosed ? (
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="number"
+                            inputMode="numeric"
+                            pattern="[0-9]*"
+                            min={0}
+                            max={99}
+                            placeholder="T1"
+                            value={scoreVal.t1}
+                            onChange={(e) =>
+                              setInlineScores((prev) => ({
+                                ...prev,
+                                [activeMatch.id]: {
+                                  ...scoreVal,
+                                  t1: e.target.value,
+                                },
+                              }))
+                            }
+                            className="font-mono-tech min-h-[38px] w-14 border border-[#dde1e7] bg-[#f4f5f7] px-2 py-1 text-center text-xs"
+                          />
+                          <span className="font-mono-tech text-xs text-[#5c6370]">
+                            :
+                          </span>
+                          <input
+                            type="number"
+                            inputMode="numeric"
+                            pattern="[0-9]*"
+                            min={0}
+                            max={99}
+                            placeholder="T2"
+                            value={scoreVal.t2}
+                            onChange={(e) =>
+                              setInlineScores((prev) => ({
+                                ...prev,
+                                [activeMatch.id]: {
+                                  ...scoreVal,
+                                  t2: e.target.value,
+                                },
+                              }))
+                            }
+                            className="font-mono-tech min-h-[38px] w-14 border border-[#dde1e7] bg-[#f4f5f7] px-2 py-1 text-center text-xs"
+                          />
+                          <TechButton
+                            size="sm"
+                            variant="solid"
+                            className="min-h-[38px] flex-1"
+                            disabled={finishMatchMutation.isPending}
+                            onClick={() =>
+                              finishMatchMutation.mutate(activeMatch)
+                            }
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                            FINISH
+                          </TechButton>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <div className="font-mono-tech border-t border-[#dde1e7] pt-3 text-[11px] text-[#5c6370]">
+                      {court.isEnabled
+                        ? "Ready for next 4-player queue assignment."
+                        : "Court paused in Courts tab."}
+                    </div>
+                  )}
+                </TechBracketBox>
+              );
+            })}
           </div>
         </div>
-      </TechBracketBox>
 
-      {boardError ? (
-        <div className="font-mono-tech border border-rose-300 bg-rose-50 px-4 py-2 text-xs text-rose-700">
-          {boardError}
-        </div>
-      ) : null}
+        {/* Middle Row: 6 Ready Staging Queues (3x2 grid on iPad Landscape lg+) */}
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-mono-tech text-xs font-semibold tracking-[0.14em] text-[#0b0c0f] uppercase">
+              // 6 READY STAGING QUEUES (TAP A QUEUE TO SET TARGET)
+            </div>
+            {effectiveActiveQueue ? (
+              <span className="font-mono-tech border border-cyan-300 bg-cyan-50 px-2 py-0.5 text-[10px] font-semibold text-cyan-900 uppercase">
+                FILLING: QUEUE {effectiveActiveQueue.queueNumber} (
+                {effectiveActiveQueue.slots.filter(Boolean).length}/4)
+              </span>
+            ) : null}
+          </div>
 
-      {/* Top Row: Live Courts Grid */}
-      <div className="space-y-2.5">
-        <div className="font-mono-tech text-xs font-semibold tracking-[0.14em] text-[#0b0c0f] uppercase">
-          // LIVE COURTS ({courts.length})
-        </div>
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-          {courts.map((court) => {
-            const activeMatch = liveMatchByCourt.get(court.id);
-            const t1 = activeMatch
-              ? activeMatch.players.filter((p) => p.teamNumber === 1)
-              : [];
-            const t2 = activeMatch
-              ? activeMatch.players.filter((p) => p.teamNumber === 2)
-              : [];
-            const scoreVal = activeMatch
-              ? inlineScores[activeMatch.id] ?? { t1: "", t2: "" }
-              : { t1: "", t2: "" };
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+            {queues.map((queue) => {
+              const filledCount = queue.slots.filter(Boolean).length;
+              const isFull = filledCount === 4;
+              const isActiveTarget = effectiveActiveQueue?.id === queue.id;
+              const liveCountInQueue = queue.slots.filter((pid) =>
+                Boolean(pid && livePlayerIds.has(pid)),
+              ).length;
+              const chosenCourtId =
+                selectedCourts[queue.id] ?? freeEnabledCourts[0]?.id ?? "";
+              const repeatWarnings = findRepeatPartnersInSlots(
+                queue.queueNumber,
+                queue.slots,
+                statsById,
+              );
+              const maxRepeatCount = repeatWarnings.reduce(
+                (max, w) => Math.max(max, w.previousMatchCount),
+                0,
+              );
 
-            return (
-              <TechBracketBox
-                key={court.id}
-                className={`space-y-3 p-4 ${
-                  activeMatch
-                    ? "border-cyan-500/70 bg-white"
-                    : "bg-white/75"
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <div className="text-sm font-bold text-[#0b0c0f]">
-                      {court.name}
-                    </div>
-                    <div className="font-mono-tech text-[10px] text-[#5c6370]">
-                      {court.availability
-                        .map(
-                          (a) =>
-                            `${formatTimeShort(a.availableFrom)}–${formatTimeShort(a.availableUntil)}`,
-                        )
-                        .join(", ")}
-                    </div>
-                  </div>
-                  {activeMatch ? (
-                    <StatusBadge
-                      status="in_progress"
-                      label={`LIVE #${activeMatch.matchNumber}`}
-                    />
-                  ) : !court.isEnabled ? (
-                    <StatusBadge status="closed" label="PAUSED" />
-                  ) : (
-                    <StatusBadge status="open" label="FREE" />
-                  )}
-                </div>
-
-                {activeMatch ? (
-                  <div className="space-y-3 border-t border-[#dde1e7] pt-3">
-                    <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 text-xs">
-                      <div>
-                        <div className="font-mono-tech text-[9px] text-[#5c6370] uppercase">
-                          TEAM 1
-                        </div>
-                        {t1.map((mp) => (
-                          <div key={mp.id} className="truncate font-semibold">
-                            {mp.fullName}
-                          </div>
-                        ))}
-                      </div>
-                      <span className="font-mono-tech text-[10px] font-bold text-[#5c6370]">
-                        VS
+              return (
+                <TechBracketBox
+                  key={queue.id}
+                  className={`min-w-0 space-y-3 p-3 transition xl:p-3.5 ${
+                    isActiveTarget
+                      ? "border-cyan-600 bg-white ring-1 ring-cyan-500/40"
+                      : isFull
+                        ? "border-[#0b0c0f]/50 bg-white"
+                        : "bg-white/80"
+                  }`}
+                >
+                  <div
+                    onClick={() => {
+                      if (!isClosed) setActiveQueueId(queue.id);
+                    }}
+                    className={`flex min-h-[34px] items-center justify-between gap-2 border-b border-[#dde1e7] pb-2 ${
+                      !isClosed ? "cursor-pointer" : ""
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono-tech text-xs font-bold text-[#0b0c0f]">
+                        QUEUE {queue.queueNumber}
                       </span>
-                      <div className="text-right">
-                        <div className="font-mono-tech text-[9px] text-[#5c6370] uppercase">
-                          TEAM 2
-                        </div>
-                        {t2.map((mp) => (
-                          <div key={mp.id} className="truncate font-semibold">
-                            {mp.fullName}
-                          </div>
-                        ))}
-                      </div>
+                      {isActiveTarget && !isClosed ? (
+                        <span className="font-mono-tech border border-cyan-600 bg-cyan-600 px-1.5 py-0.5 text-[9px] font-semibold text-white uppercase">
+                          TARGET
+                        </span>
+                      ) : null}
+                      <span className="font-mono-tech text-[10px] text-[#5c6370]">
+                        {filledCount}/4
+                      </span>
+                      {maxRepeatCount > 0 ? (
+                        <span className="font-mono-tech inline-flex items-center gap-1 border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[9px] font-semibold text-amber-800 uppercase">
+                          <AlertTriangle className="h-2.5 w-2.5" />
+                          REPEAT ×{maxRepeatCount}
+                        </span>
+                      ) : null}
                     </div>
 
-                    {!isClosed ? (
+                    {!isClosed && filledCount > 0 ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          updateSlotsMutation.mutate({
+                            queueId: queue.id,
+                            version: queue.version,
+                            slots: [null, null, null, null],
+                          });
+                        }}
+                        className="font-mono-tech inline-flex min-h-[32px] cursor-pointer items-center gap-1 px-2 text-[10px] text-[#5c6370] uppercase hover:text-rose-600"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        CLEAR
+                      </button>
+                    ) : null}
+                  </div>
+
+                  {/* 4 Slots: Team 1 vs Team 2 */}
+                  <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5 xl:gap-2">
+                    {[
+                      { label: "T1", indices: [0, 1] as const },
+                      { label: "T2", indices: [2, 3] as const },
+                    ].map((teamGroup, gIdx) => (
+                      <div key={teamGroup.label} className="contents">
+                        {gIdx === 1 ? (
+                          <span className="font-mono-tech text-[10px] font-bold text-[#5c6370]">
+                            VS
+                          </span>
+                        ) : null}
+                        <div className="min-w-0 space-y-1.5">
+                          {teamGroup.indices.map((slotIdx) => {
+                            const pid = queue.slots[slotIdx];
+                            const info = pid
+                              ? playerInfoMap.get(pid) ?? null
+                              : null;
+                            const isSwapSelected =
+                              selectedSlot?.queueId === queue.id &&
+                              selectedSlot.slotIndex === slotIdx;
+
+                            return (
+                              <QueueSlotTile
+                                key={slotIdx}
+                                queue={queue}
+                                slotIdx={slotIdx}
+                                teamLabel={teamGroup.label}
+                                pid={pid}
+                                info={info}
+                                isClosed={isClosed}
+                                isSwapSelected={isSwapSelected}
+                                hasSelectedSlot={Boolean(selectedSlot)}
+                                isActiveTarget={isActiveTarget}
+                                isLive={Boolean(pid && livePlayerIds.has(pid))}
+                                onTap={() => handleSlotTap(queue, slotIdx)}
+                                onClear={() => clearSlot(queue, slotIdx)}
+                              />
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Assign to Court Action */}
+                  {!isClosed ? (
+                    <div className="space-y-2 border-t border-[#dde1e7] pt-2.5">
+                      {isFull && liveCountInQueue > 0 ? (
+                        <div className="font-mono-tech border border-amber-300 bg-amber-50 px-2 py-1 text-[10px] text-amber-800">
+                          Waiting for {liveCountInQueue} player
+                          {liveCountInQueue === 1 ? "" : "s"} to finish current
+                          match
+                        </div>
+                      ) : null}
                       <div className="flex items-center gap-2">
-                        <input
-                          type="number"
-                          min={0}
-                          max={99}
-                          placeholder="T1"
-                          value={scoreVal.t1}
+                        <select
+                          value={chosenCourtId}
+                          disabled={!isFull || freeEnabledCourts.length === 0}
                           onChange={(e) =>
-                            setInlineScores((prev) => ({
+                            setSelectedCourts((prev) => ({
                               ...prev,
-                              [activeMatch.id]: {
-                                ...scoreVal,
-                                t1: e.target.value,
-                              },
+                              [queue.id]: e.target.value,
                             }))
                           }
-                          className="font-mono-tech w-14 border border-[#dde1e7] bg-[#f4f5f7] px-2 py-1 text-center text-xs"
-                        />
-                        <span className="font-mono-tech text-xs text-[#5c6370]">
-                          :
-                        </span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={99}
-                          placeholder="T2"
-                          value={scoreVal.t2}
-                          onChange={(e) =>
-                            setInlineScores((prev) => ({
-                              ...prev,
-                              [activeMatch.id]: {
-                                ...scoreVal,
-                                t2: e.target.value,
-                              },
-                            }))
-                          }
-                          className="font-mono-tech w-14 border border-[#dde1e7] bg-[#f4f5f7] px-2 py-1 text-center text-xs"
-                        />
+                          className="font-mono-tech min-h-[38px] min-w-0 flex-1 border border-[#dde1e7] bg-white px-2 py-1.5 text-[11px] disabled:opacity-50"
+                        >
+                          {freeEnabledCourts.length === 0 ? (
+                            <option value="">No free courts</option>
+                          ) : (
+                            freeEnabledCourts.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name}
+                              </option>
+                            ))
+                          )}
+                        </select>
+
                         <TechButton
                           size="sm"
                           variant="solid"
-                          className="flex-1"
-                          disabled={finishMatchMutation.isPending}
+                          className="min-h-[38px]"
+                          disabled={
+                            !isFull ||
+                            !chosenCourtId ||
+                            liveCountInQueue > 0 ||
+                            assignMutation.isPending
+                          }
                           onClick={() =>
-                            finishMatchMutation.mutate(activeMatch)
+                            assignMutation.mutate({
+                              queueId: queue.id,
+                              version: queue.version,
+                              courtId: chosenCourtId,
+                            })
                           }
                         >
-                          <Check className="h-3.5 w-3.5" />
-                          FINISH
+                          <Play className="h-3 w-3" />
+                          ASSIGN
                         </TechButton>
                       </div>
-                    ) : null}
-                  </div>
-                ) : (
-                  <div className="font-mono-tech border-t border-[#dde1e7] pt-3 text-[11px] text-[#5c6370]">
-                    {court.isEnabled
-                      ? "Ready for next 4-player queue assignment."
-                      : "Court paused in Courts tab."}
-                  </div>
-                )}
-              </TechBracketBox>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Middle Row: 6 Ready Staging Queues (3x2 grid) */}
-      <div className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="font-mono-tech text-xs font-semibold tracking-[0.14em] text-[#0b0c0f] uppercase">
-            // 6 READY STAGING QUEUES (TAP A QUEUE TO SET TARGET)
+                    </div>
+                  ) : null}
+                </TechBracketBox>
+              );
+            })}
           </div>
-          {effectiveActiveQueue ? (
-            <span className="font-mono-tech border border-cyan-300 bg-cyan-50 px-2 py-0.5 text-[10px] font-semibold text-cyan-900 uppercase">
-              FILLING: QUEUE {effectiveActiveQueue.queueNumber} (
-              {effectiveActiveQueue.slots.filter(Boolean).length}/4)
-            </span>
-          ) : null}
         </div>
 
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-          {queues.map((queue) => {
-            const filledCount = queue.slots.filter(Boolean).length;
-            const isFull = filledCount === 4;
-            const isActiveTarget = effectiveActiveQueue?.id === queue.id;
-            const liveCountInQueue = queue.slots.filter((pid) =>
-              Boolean(pid && livePlayerIds.has(pid)),
-            ).length;
-            const chosenCourtId =
-              selectedCourts[queue.id] ?? freeEnabledCourts[0]?.id ?? "";
-            const repeatWarnings = findRepeatPartnersInSlots(
-              queue.queueNumber,
-              queue.slots,
-              statsById,
-            );
-            const maxRepeatCount = repeatWarnings.reduce(
-              (max, w) => Math.max(max, w.previousMatchCount),
-              0,
-            );
+        {/* Bottom Row: Full-Width 3-Color Checked-In Player Board */}
+        <DroppablePoolZone>
+          <TechBracketBox className="space-y-4 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#dde1e7] pb-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <Users className="h-4 w-4 text-cyan-600" />
+                <span className="font-mono-tech text-xs font-semibold tracking-[0.14em] uppercase">
+                  CHECKED-IN PLAYERS ({filteredPool.length}
+                  {filteredPool.length !== availablePool.length
+                    ? ` / ${availablePool.length}`
+                    : ""}
+                  )
+                </span>
+                <span className="font-mono-tech text-[10px] text-[#5c6370]">
+                  {effectiveActiveQueue && !isClosed
+                    ? `· TAP CHIP TO FILL Q${effectiveActiveQueue.queueNumber} · HOLD & DRAG BETWEEN COLUMNS FOR COLOR`
+                    : ""}
+                </span>
+              </div>
 
-            return (
-              <TechBracketBox
-                key={queue.id}
-                className={`space-y-3 p-3.5 transition ${
-                  isActiveTarget
-                    ? "border-cyan-600 bg-white ring-1 ring-cyan-500/40"
-                    : isFull
-                      ? "border-[#0b0c0f]/50 bg-white"
-                      : "bg-white/80"
-                }`}
-              >
-                <div
-                  onClick={() => {
-                    if (!isClosed) setActiveQueueId(queue.id);
-                  }}
-                  className={`flex items-center justify-between gap-2 border-b border-[#dde1e7] pb-2 ${
-                    !isClosed ? "cursor-pointer" : ""
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-mono-tech text-xs font-bold text-[#0b0c0f]">
-                      QUEUE {queue.queueNumber}
-                    </span>
-                    {isActiveTarget && !isClosed ? (
-                      <span className="font-mono-tech border border-cyan-600 bg-cyan-600 px-1.5 py-0.5 text-[9px] font-semibold text-white uppercase">
-                        TARGET
-                      </span>
-                    ) : null}
-                    <span className="font-mono-tech text-[10px] text-[#5c6370]">
-                      {filledCount}/4
-                    </span>
-                    {maxRepeatCount > 0 ? (
-                      <span className="font-mono-tech inline-flex items-center gap-1 border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[9px] font-semibold text-amber-800 uppercase">
-                        <AlertTriangle className="h-2.5 w-2.5" />
-                        REPEAT ×{maxRepeatCount}
-                      </span>
-                    ) : null}
-                  </div>
-
-                  {!isClosed && filledCount > 0 ? (
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Search Box */}
+                <div className="flex min-h-[38px] items-center gap-1.5 border border-[#dde1e7] bg-white px-2.5 py-1">
+                  <Search className="h-3.5 w-3.5 shrink-0 text-[#5c6370]" />
+                  <input
+                    type="text"
+                    value={poolSearch}
+                    onChange={(e) => setPoolSearch(e.target.value)}
+                    placeholder="Search player name..."
+                    className="font-mono-tech w-40 bg-transparent text-xs text-[#0b0c0f] placeholder:text-[#5c6370] focus:outline-none sm:w-48"
+                  />
+                  {poolSearch ? (
                     <button
                       type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        updateSlotsMutation.mutate({
-                          queueId: queue.id,
-                          version: queue.version,
-                          slots: [null, null, null, null],
-                        });
-                      }}
-                      className="font-mono-tech inline-flex cursor-pointer items-center gap-1 text-[10px] text-[#5c6370] uppercase hover:text-rose-600"
+                      onClick={() => setPoolSearch("")}
+                      aria-label="Clear search"
+                      className="flex min-h-[30px] min-w-[30px] cursor-pointer items-center justify-center text-[#5c6370] hover:text-[#0b0c0f]"
                     >
-                      <Trash2 className="h-3 w-3" />
-                      CLEAR
+                      <X className="h-3.5 w-3.5" />
                     </button>
                   ) : null}
                 </div>
 
-                {/* 4 Slots: Team 1 vs Team 2 */}
-                <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
-                  {[
-                    { label: "T1", indices: [0, 1] as const },
-                    { label: "T2", indices: [2, 3] as const },
-                  ].map((teamGroup, gIdx) => (
-                    <div key={teamGroup.label} className="contents">
-                      {gIdx === 1 ? (
-                        <span className="font-mono-tech text-[10px] font-bold text-[#5c6370]">
-                          VS
-                        </span>
-                      ) : null}
-                      <div className="space-y-1.5">
-                        {teamGroup.indices.map((slotIdx) => {
-                          const pid = queue.slots[slotIdx];
-                          const info = pid ? playerInfoMap.get(pid) : null;
-                          const isSwapSelected =
-                            selectedSlot?.queueId === queue.id &&
-                            selectedSlot.slotIndex === slotIdx;
-
-                          return (
-                            <div
-                              key={slotIdx}
-                              draggable={Boolean(pid && !isClosed)}
-                              onDragStart={(e) => {
-                                if (!pid) return;
-                                startDrag(e, {
-                                  source: "queue",
-                                  queueId: queue.id,
-                                  slotIndex: slotIdx,
-                                  playerId: pid,
-                                });
-                              }}
-                              onDragOver={(e) => e.preventDefault()}
-                              onDrop={(e) =>
-                                handleDropOnSlot(e, queue, slotIdx)
-                              }
-                              onClick={() => handleSlotTap(queue, slotIdx)}
-                              className={`flex min-h-[42px] items-center justify-between gap-1 border px-2 py-1 text-xs transition ${
-                                isSwapSelected
-                                  ? "cursor-pointer border-cyan-600 bg-cyan-50 ring-1 ring-cyan-500"
-                                  : pid
-                                    ? "cursor-pointer border-[#0b0c0f]/35 bg-[#f4f5f7] hover:border-[#0b0c0f]"
-                                    : selectedSlot
-                                      ? "cursor-pointer border-dashed border-cyan-500 bg-cyan-50/40"
-                                      : isActiveTarget
-                                        ? "cursor-pointer border-dashed border-cyan-500/70 bg-cyan-50/20"
-                                        : "cursor-pointer border-dashed border-[#dde1e7] bg-white hover:border-[#0b0c0f]/40"
-                              }`}
-                            >
-                              {info ? (
-                                <>
-                                  <div className="flex min-w-0 items-center gap-1.5">
-                                    <PlayerAvatar
-                                      avatarUrl={info.avatarUrl}
-                                      fullName={info.fullName}
-                                      sex={info.sex}
-                                      size="sm"
-                                    />
-                                    <div className="min-w-0">
-                                      <div className="truncate font-semibold text-[#0b0c0f]">
-                                        {info.fullName}
-                                      </div>
-                                      <div className="mt-0.5 flex flex-wrap items-center gap-1">
-                                        <span className="font-mono-tech text-[9px] text-[#5c6370]">
-                                          M:{info.matchesPlayed}
-                                        </span>
-                                        <SexBadge sex={info.sex} />
-                                        <SkillTierBadge
-                                          tier={info.skillTier}
-                                          compact
-                                        />
-                                        {pid && livePlayerIds.has(pid) ? (
-                                          <span className="font-mono-tech border border-emerald-300 bg-emerald-50 px-1 py-0.5 text-[8px] font-semibold text-emerald-800 uppercase">
-                                            ON COURT
-                                          </span>
-                                        ) : null}
-                                      </div>
-                                    </div>
-                                  </div>
-                                  {!isClosed ? (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        clearSlot(queue, slotIdx);
-                                      }}
-                                      className="cursor-pointer p-0.5 text-[#5c6370] hover:text-rose-600"
-                                      aria-label="Remove from queue"
-                                    >
-                                      <X className="h-3 w-3" />
-                                    </button>
-                                  ) : null}
-                                </>
-                              ) : (
-                                <span className="font-mono-tech text-[10px] text-[#5c6370]">
-                                  {selectedSlot
-                                    ? `SWAP (${teamGroup.label})`
-                                    : isActiveTarget
-                                      ? `+ TAP BELOW (${teamGroup.label})`
-                                      : `${teamGroup.label}`}
-                                </span>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
+                {/* Status Filter Pills */}
+                <div className="inline-flex border border-[#dde1e7] bg-white">
+                  {(
+                    [
+                      { key: "all", label: "ALL" },
+                      { key: "idle", label: "IDLE ONLY" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => setStatusFilter(opt.key)}
+                      className={`font-mono-tech min-h-[36px] cursor-pointer px-3 py-1 text-[10px] font-semibold uppercase transition ${
+                        statusFilter === opt.key
+                          ? "bg-[#0b0c0f] text-white"
+                          : "text-[#5c6370] hover:bg-[#f4f5f7]"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
                   ))}
                 </div>
 
-                {/* Assign to Court Action */}
-                {!isClosed ? (
-                  <div className="space-y-2 border-t border-[#dde1e7] pt-2.5">
-                    {isFull && liveCountInQueue > 0 ? (
-                      <div className="font-mono-tech border border-amber-300 bg-amber-50 px-2 py-1 text-[10px] text-amber-800">
-                        Waiting for {liveCountInQueue} player
-                        {liveCountInQueue === 1 ? "" : "s"} to finish current
-                        match
-                      </div>
-                    ) : null}
-                    <div className="flex items-center gap-2">
-                      <select
-                        value={chosenCourtId}
-                        disabled={!isFull || freeEnabledCourts.length === 0}
-                        onChange={(e) =>
-                          setSelectedCourts((prev) => ({
-                            ...prev,
-                            [queue.id]: e.target.value,
-                          }))
-                        }
-                        className="font-mono-tech flex-1 border border-[#dde1e7] bg-white px-2 py-1.5 text-[11px] disabled:opacity-50"
-                      >
-                        {freeEnabledCourts.length === 0 ? (
-                          <option value="">No free courts</option>
-                        ) : (
-                          freeEnabledCourts.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.name}
-                            </option>
-                          ))
-                        )}
-                      </select>
-
-                      <TechButton
-                        size="sm"
-                        variant="solid"
-                        disabled={
-                          !isFull ||
-                          !chosenCourtId ||
-                          liveCountInQueue > 0 ||
-                          assignMutation.isPending
-                        }
-                        onClick={() =>
-                          assignMutation.mutate({
-                            queueId: queue.id,
-                            version: queue.version,
-                            courtId: chosenCourtId,
-                          })
-                        }
-                      >
-                        <Play className="h-3 w-3" />
-                        ASSIGN
-                      </TechButton>
-                    </div>
-                  </div>
-                ) : null}
-              </TechBracketBox>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Bottom Row: Full-Width 3-Color Checked-In Player Board */}
-      <div
-        onDragOver={(e) => e.preventDefault()}
-        onDrop={handleDropOnPool}
-      >
-        <TechBracketBox className="space-y-4 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#dde1e7] pb-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <Users className="h-4 w-4 text-cyan-600" />
-              <span className="font-mono-tech text-xs font-semibold tracking-[0.14em] uppercase">
-                CHECKED-IN PLAYERS ({filteredPool.length}
-                {filteredPool.length !== availablePool.length
-                  ? ` / ${availablePool.length}`
-                  : ""}
-                )
-              </span>
-              <span className="font-mono-tech text-[10px] text-[#5c6370]">
-                {effectiveActiveQueue && !isClosed
-                  ? `· TAP CHIP TO FILL Q${effectiveActiveQueue.queueNumber} · DRAG BETWEEN COLUMNS TO SET COLOR`
-                  : ""}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {/* Search Box */}
-              <div className="flex items-center gap-1.5 border border-[#dde1e7] bg-white px-2.5 py-1">
-                <Search className="h-3.5 w-3.5 shrink-0 text-[#5c6370]" />
-                <input
-                  type="text"
-                  value={poolSearch}
-                  onChange={(e) => setPoolSearch(e.target.value)}
-                  placeholder="Search player name..."
-                  className="font-mono-tech w-40 bg-transparent text-xs text-[#0b0c0f] placeholder:text-[#5c6370] focus:outline-none sm:w-48"
-                />
-                {poolSearch ? (
-                  <button
-                    type="button"
-                    onClick={() => setPoolSearch("")}
-                    aria-label="Clear search"
-                    className="cursor-pointer text-[#5c6370] hover:text-[#0b0c0f]"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                ) : null}
-              </div>
-
-              {/* Status Filter Pills */}
-              <div className="inline-flex border border-[#dde1e7] bg-white">
-                {(
-                  [
-                    { key: "all", label: "ALL" },
-                    { key: "idle", label: "IDLE ONLY" },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    onClick={() => setStatusFilter(opt.key)}
-                    className={`font-mono-tech cursor-pointer px-2.5 py-1 text-[10px] font-semibold uppercase transition ${
-                      statusFilter === opt.key
-                        ? "bg-[#0b0c0f] text-white"
-                        : "text-[#5c6370] hover:bg-[#f4f5f7]"
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-
-              {/* Sex Filter Pills */}
-              <div className="inline-flex border border-[#dde1e7] bg-white">
-                {(
-                  [
-                    { key: "all", label: "ALL" },
-                    { key: "male", label: "M" },
-                    { key: "female", label: "F" },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    onClick={() => setSexFilter(opt.key)}
-                    className={`font-mono-tech cursor-pointer px-2.5 py-1 text-[10px] font-semibold uppercase transition ${
-                      sexFilter === opt.key
-                        ? "bg-[#0b0c0f] text-white"
-                        : "text-[#5c6370] hover:bg-[#f4f5f7]"
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          {availablePool.length === 0 ? (
-            <div className="font-mono-tech py-8 text-center text-xs text-[#5c6370]">
-              No checked-in players available. Check players in on the
-              Attendance tab.
-            </div>
-          ) : filteredPool.length === 0 ? (
-            <div className="font-mono-tech py-6 text-center text-xs text-[#5c6370]">
-              No checked-in players match the current search / filters.
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-              {SKILL_TIER_ORDER.map((tier) => {
-                const meta = SKILL_TIER_META[tier];
-                const lanePlayers = playersByTier[tier];
-                const isDropOver = dragOverTier === tier;
-                const dropHighlight = isDropOver
-                  ? tier === "green"
-                    ? "ring-2 ring-emerald-500 bg-emerald-50/50"
-                    : tier === "red"
-                      ? "ring-2 ring-rose-500 bg-rose-50/50"
-                      : "ring-2 ring-orange-500 bg-orange-50/50"
-                  : "bg-[#f8f9fb]";
-                return (
-                  <div
-                    key={tier}
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      if (!isClosed) setDragOverTier(tier);
-                    }}
-                    onDragLeave={(e) => {
-                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-                        setDragOverTier((prev) => (prev === tier ? null : prev));
-                      }
-                    }}
-                    onDrop={(e) => handleDropOnTierLane(e, tier)}
-                    className={`flex flex-col border border-[#dde1e7] transition ${dropHighlight}`}
-                  >
-                    <div
-                      className={`font-mono-tech flex items-center justify-between border-b border-[#dde1e7] px-3 py-2 text-[11px] font-semibold uppercase ${meta.pillClass}`}
+                {/* Sex Filter Pills */}
+                <div className="inline-flex border border-[#dde1e7] bg-white">
+                  {(
+                    [
+                      { key: "all", label: "ALL" },
+                      { key: "male", label: "M" },
+                      { key: "female", label: "F" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => setSexFilter(opt.key)}
+                      className={`font-mono-tech min-h-[36px] cursor-pointer px-3 py-1 text-[10px] font-semibold uppercase transition ${
+                        sexFilter === opt.key
+                          ? "bg-[#0b0c0f] text-white"
+                          : "text-[#5c6370] hover:bg-[#f4f5f7]"
+                      }`}
                     >
-                      <span className="flex items-center gap-1.5">
-                        <span
-                          className={`inline-block h-2.5 w-2.5 rounded-full ${meta.dotClass}`}
-                        />
-                        {meta.label} ·{" "}
-                        {tier === "green"
-                          ? "LOWEST"
-                          : tier === "red"
-                            ? "MIDDLE"
-                            : "BEST"}
-                      </span>
-                      <span>
-                        {isDropOver ? `DROP → ${meta.label}` : lanePlayers.length}
-                      </span>
-                    </div>
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
 
-                    <div className="min-h-[120px] flex-1 space-y-1.5 p-2">
-                      {lanePlayers.length === 0 ? (
-                        <div className="font-mono-tech py-8 text-center text-[10px] text-[#8a93a2]">
-                          {isDropOver
-                            ? `Release to move to ${meta.label}`
-                            : `Drop here or no players in ${meta.label}`}
-                        </div>
-                      ) : (
-                        lanePlayers.map((player) => {
-                          const liveCourtName = liveCourtNameByPlayerId.get(
-                            player.playerId,
-                          );
-                          const stagedQueues =
-                            queueNumbersByPlayerId.get(player.playerId) ?? [];
-                          const inActiveTarget = Boolean(
-                            effectiveActiveQueue?.slots.includes(
-                              player.playerId,
-                            ),
-                          );
-                          const isBusy =
-                            Boolean(liveCourtName) || stagedQueues.length > 0;
-                          const matchPct = Math.min(
-                            100,
-                            Math.round(
-                              (player.matchesPlayed / Math.max(1, targetMatches)) *
-                                100,
-                            ),
-                          );
-                          const partnerRepeatCount =
-                            activeWaitingPartnerId && !inActiveTarget
-                              ? (player.partnerCounts[activeWaitingPartnerId] ?? 0)
-                              : 0;
-                          const waitingPartnerName = activeWaitingPartnerId
-                            ? playerInfoMap.get(activeWaitingPartnerId)?.fullName ??
-                              null
-                            : null;
-                          const prevPartnerLabels = player.previousPartners.map(
-                            (pid) => {
-                              const name =
-                                playerInfoMap.get(pid)?.fullName ?? "?";
-                              const count = player.partnerCounts[pid] ?? 1;
-                              return count > 1 ? `${name} (×${count})` : name;
-                            },
-                          );
+            {availablePool.length === 0 ? (
+              <div className="font-mono-tech py-8 text-center text-xs text-[#5c6370]">
+                No checked-in players available. Check players in on the
+                Attendance tab.
+              </div>
+            ) : filteredPool.length === 0 ? (
+              <div className="font-mono-tech py-6 text-center text-xs text-[#5c6370]">
+                No checked-in players match the current search / filters.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                {SKILL_TIER_ORDER.map((tier) => {
+                  const meta = SKILL_TIER_META[tier];
+                  const lanePlayers = playersByTier[tier];
 
-                          return (
-                            <div
-                              key={player.playerId}
-                              draggable={!isClosed}
-                              onDragStart={(e) =>
-                                startDrag(e, {
-                                  source: "pool",
-                                  playerId: player.playerId,
-                                })
-                              }
-                              onDragEnd={() => setDragOverTier(null)}
-                              onClick={() => handleQuickAddPlayer(player.playerId)}
-                              className={`flex cursor-pointer items-start justify-between gap-2 border px-2.5 py-2 transition active:scale-[0.99] ${
-                                inActiveTarget
-                                  ? "border-cyan-600 bg-cyan-50/70"
-                                  : isBusy
-                                    ? "border-[#dde1e7] bg-[#f1f3f6] opacity-85 hover:border-[#0b0c0f] hover:opacity-100"
-                                    : "border-[#cfd5df] bg-white hover:border-[#0b0c0f] hover:bg-white"
-                              }`}
-                            >
-                              <div className="flex min-w-0 flex-1 items-start gap-2">
-                                <PlayerAvatar
-                                  avatarUrl={player.avatarUrl}
-                                  fullName={player.fullName}
-                                  sex={player.sex}
-                                  size="sm"
-                                  className="mt-0.5"
-                                />
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex flex-wrap items-center gap-1">
-                                    <span className="truncate text-xs font-semibold text-[#0b0c0f]">
-                                      {player.fullName}
-                                    </span>
-                                    <SexBadge sex={player.sex} />
-                                    {player.isMember ? (
-                                      <span className="font-mono-tech border border-cyan-300 bg-cyan-50 px-1 py-0.2 text-[8px] text-cyan-800 uppercase">
-                                        MEMBER
-                                      </span>
-                                    ) : null}
-                                    {liveCourtName ? (
-                                      <span className="font-mono-tech border border-emerald-300 bg-emerald-50 px-1 py-0.2 text-[8px] font-semibold text-emerald-800 uppercase">
-                                        ON {liveCourtName}
-                                      </span>
-                                    ) : null}
-                                    {stagedQueues.length > 0 ? (
-                                      <span className="font-mono-tech border border-violet-300 bg-violet-50 px-1 py-0.2 text-[8px] font-semibold text-violet-800 uppercase">
-                                        IN Q{stagedQueues.join(", Q")}
-                                      </span>
-                                    ) : null}
-                                    <NoShowBadge count={player.noShowCount} />
-                                  </div>
+                  return (
+                    <DroppableTierLane
+                      key={tier}
+                      tier={tier}
+                      isClosed={isClosed}
+                      isPoolDragging={activeDrag?.source === "pool"}
+                    >
+                      {(isDropOver) => (
+                        <>
+                          <div
+                            className={`font-mono-tech flex items-center justify-between border-b border-[#dde1e7] px-3 py-2 text-[11px] font-semibold uppercase ${meta.pillClass}`}
+                          >
+                            <span className="flex items-center gap-1.5">
+                              <span
+                                className={`inline-block h-2.5 w-2.5 rounded-full ${meta.dotClass}`}
+                              />
+                              {meta.label} ·{" "}
+                              {tier === "green"
+                                ? "LOWEST"
+                                : tier === "red"
+                                  ? "MIDDLE"
+                                  : "BEST"}
+                            </span>
+                            <span>
+                              {isDropOver
+                                ? `DROP → ${meta.label}`
+                                : lanePlayers.length}
+                            </span>
+                          </div>
 
-                                  {/* Matches Played + Fairness Bar + Previous Partners */}
-                                  <div className="mt-1 flex flex-wrap items-center gap-2">
-                                    <div className="flex items-center gap-1.5">
-                                      <span className="font-mono-tech text-[10px] font-semibold text-[#0b0c0f]">
-                                        {player.matchesPlayed}/{targetMatches}
-                                      </span>
-                                      <div className="h-1.5 w-12 bg-[#dde1e7]">
-                                        <div
-                                          style={{ width: `${matchPct}%` }}
-                                          className={`h-full ${
-                                            player.matchesPlayed >= targetMatches
-                                              ? "bg-emerald-500"
-                                              : "bg-cyan-600"
-                                          }`}
-                                        />
+                          <div className="min-h-[120px] flex-1 space-y-1.5 p-2">
+                            {lanePlayers.length === 0 ? (
+                              <div className="font-mono-tech py-8 text-center text-[10px] text-[#8a93a2]">
+                                {isDropOver
+                                  ? `Release to move to ${meta.label}`
+                                  : `Drop here or no players in ${meta.label}`}
+                              </div>
+                            ) : (
+                              lanePlayers.map((player) => {
+                                const liveCourtName =
+                                  liveCourtNameByPlayerId.get(player.playerId);
+                                const stagedQueues =
+                                  queueNumbersByPlayerId.get(player.playerId) ??
+                                  [];
+                                const inActiveTarget = Boolean(
+                                  effectiveActiveQueue?.slots.includes(
+                                    player.playerId,
+                                  ),
+                                );
+                                const isBusy =
+                                  Boolean(liveCourtName) ||
+                                  stagedQueues.length > 0;
+                                const matchPct = Math.min(
+                                  100,
+                                  Math.round(
+                                    (player.matchesPlayed /
+                                      Math.max(1, targetMatches)) *
+                                      100,
+                                  ),
+                                );
+                                const partnerRepeatCount =
+                                  activeWaitingPartnerId && !inActiveTarget
+                                    ? (player.partnerCounts[
+                                        activeWaitingPartnerId
+                                      ] ?? 0)
+                                    : 0;
+                                const waitingPartnerName =
+                                  activeWaitingPartnerId
+                                    ? playerInfoMap.get(activeWaitingPartnerId)
+                                        ?.fullName ?? null
+                                    : null;
+                                const prevPartnerLabels =
+                                  player.previousPartners.map((pid) => {
+                                    const name =
+                                      playerInfoMap.get(pid)?.fullName ?? "?";
+                                    const count =
+                                      player.partnerCounts[pid] ?? 1;
+                                    return count > 1
+                                      ? `${name} (×${count})`
+                                      : name;
+                                  });
+
+                                return (
+                                  <DraggablePoolCard
+                                    key={player.playerId}
+                                    player={player}
+                                    isClosed={isClosed}
+                                    inActiveTarget={inActiveTarget}
+                                    isBusy={isBusy}
+                                    onQuickAdd={() =>
+                                      handleQuickAddPlayer(player.playerId)
+                                    }
+                                  >
+                                    <div className="flex min-w-0 flex-1 items-start gap-2">
+                                      <PlayerAvatar
+                                        avatarUrl={player.avatarUrl}
+                                        fullName={player.fullName}
+                                        sex={player.sex}
+                                        size="sm"
+                                        className="mt-0.5"
+                                      />
+                                      <div className="min-w-0 flex-1">
+                                        <div className="flex flex-wrap items-center gap-1">
+                                          <span className="truncate text-xs font-semibold text-[#0b0c0f]">
+                                            {player.fullName}
+                                          </span>
+                                          <SexBadge sex={player.sex} />
+                                          {player.isMember ? (
+                                            <span className="font-mono-tech border border-cyan-300 bg-cyan-50 px-1 py-0.2 text-[8px] text-cyan-800 uppercase">
+                                              MEMBER
+                                            </span>
+                                          ) : null}
+                                          {liveCourtName ? (
+                                            <span className="font-mono-tech border border-emerald-300 bg-emerald-50 px-1 py-0.2 text-[8px] font-semibold text-emerald-800 uppercase">
+                                              ON {liveCourtName}
+                                            </span>
+                                          ) : null}
+                                          {stagedQueues.length > 0 ? (
+                                            <span className="font-mono-tech border border-violet-300 bg-violet-50 px-1 py-0.2 text-[8px] font-semibold text-violet-800 uppercase">
+                                              IN Q{stagedQueues.join(", Q")}
+                                            </span>
+                                          ) : null}
+                                          <NoShowBadge
+                                            count={player.noShowCount}
+                                          />
+                                        </div>
+
+                                        {/* Matches Played + Fairness Bar + Previous Partners */}
+                                        <div className="mt-1 flex flex-wrap items-center gap-2">
+                                          <div className="flex items-center gap-1.5">
+                                            <span className="font-mono-tech text-[10px] font-semibold text-[#0b0c0f]">
+                                              {player.matchesPlayed}/
+                                              {targetMatches}
+                                            </span>
+                                            <div className="h-1.5 w-12 bg-[#dde1e7]">
+                                              <div
+                                                style={{ width: `${matchPct}%` }}
+                                                className={`h-full ${
+                                                  player.matchesPlayed >=
+                                                  targetMatches
+                                                    ? "bg-emerald-500"
+                                                    : "bg-cyan-600"
+                                                }`}
+                                              />
+                                            </div>
+                                          </div>
+                                          <span className="font-mono-tech truncate text-[10px] text-[#5c6370]">
+                                            Prev:{" "}
+                                            {prevPartnerLabels.length > 0
+                                              ? prevPartnerLabels.join(", ")
+                                              : "None"}
+                                          </span>
+                                        </div>
+
+                                        {partnerRepeatCount > 0 &&
+                                        waitingPartnerName &&
+                                        effectiveActiveQueue ? (
+                                          <div className="font-mono-tech mt-1 inline-flex items-center gap-1 border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[9px] font-semibold text-amber-800">
+                                            <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
+                                            Repeat partner w/{" "}
+                                            {waitingPartnerName} (×
+                                            {partnerRepeatCount}) in Q
+                                            {effectiveActiveQueue.queueNumber}
+                                          </div>
+                                        ) : null}
                                       </div>
                                     </div>
-                                    <span className="font-mono-tech truncate text-[10px] text-[#5c6370]">
-                                      Prev:{" "}
-                                      {prevPartnerLabels.length > 0
-                                        ? prevPartnerLabels.join(", ")
-                                        : "None"}
-                                    </span>
-                                  </div>
 
-                                  {partnerRepeatCount > 0 &&
-                                  waitingPartnerName &&
-                                  effectiveActiveQueue ? (
-                                    <div className="font-mono-tech mt-1 inline-flex items-center gap-1 border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[9px] font-semibold text-amber-800">
-                                      <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
-                                      Repeat partner w/ {waitingPartnerName} (×
-                                      {partnerRepeatCount}) in Q
-                                      {effectiveActiveQueue.queueNumber}
-                                    </div>
-                                  ) : null}
-                                </div>
-                              </div>
-
-                              <SkillTierCycleButton
-                                value={player.skillTier}
-                                disabled={
-                                  isClosed || updateSkillTierMutation.isPending
-                                }
-                                onChange={(nextTier) =>
-                                  updateSkillTierMutation.mutate({
-                                    playerId: player.playerId,
-                                    skillTier: nextTier,
-                                  })
-                                }
-                              />
-                            </div>
-                          );
-                        })
+                                    <SkillTierCycleButton
+                                      value={player.skillTier}
+                                      disabled={
+                                        isClosed ||
+                                        updateSkillTierMutation.isPending
+                                      }
+                                      onChange={(nextTier) =>
+                                        updateSkillTierMutation.mutate({
+                                          playerId: player.playerId,
+                                          skillTier: nextTier,
+                                        })
+                                      }
+                                    />
+                                  </DraggablePoolCard>
+                                );
+                              })
+                            )}
+                          </div>
+                        </>
                       )}
-                    </div>
+                    </DroppableTierLane>
+                  );
+                })}
+              </div>
+            )}
+          </TechBracketBox>
+        </DroppablePoolZone>
+
+        {/* Repeat Partner Heads-Up Confirmation Modal */}
+        <Modal
+          open={Boolean(pendingRepeatAction)}
+          onClose={() => setPendingRepeatAction(null)}
+          overline="REPEAT PARTNER HEADS-UP"
+          title="Same Partner Already Paired"
+        >
+          <div className="space-y-4">
+            <div className="flex items-start gap-2.5 border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+              <div>
+                These players already teamed up together during this session.
+                Do you still want to pair them in this queue?
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              {(pendingRepeatAction?.warnings ?? []).map((w, idx) => {
+                const p1 =
+                  playerInfoMap.get(w.playerId)?.fullName ?? w.playerId;
+                const p2 =
+                  playerInfoMap.get(w.partnerId)?.fullName ?? w.partnerId;
+                return (
+                  <div
+                    key={`${w.queueNumber}-${w.teamNumber}-${w.playerId}-${w.partnerId}-${idx}`}
+                    className="font-mono-tech flex items-center justify-between gap-2 border border-[#dde1e7] bg-[#f4f5f7] px-3 py-2 text-xs text-[#0b0c0f]"
+                  >
+                    <span>
+                      Queue {w.queueNumber} (Team {w.teamNumber}):{" "}
+                      <strong>{p1}</strong> + <strong>{p2}</strong>
+                    </span>
+                    <span className="border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-800 uppercase">
+                      ×{w.previousMatchCount} PREVIOUS
+                    </span>
                   </div>
                 );
               })}
             </div>
-          )}
-        </TechBracketBox>
-      </div>
 
-      {/* Repeat Partner Heads-Up Confirmation Modal */}
-      <Modal
-        open={Boolean(pendingRepeatAction)}
-        onClose={() => setPendingRepeatAction(null)}
-        overline="REPEAT PARTNER HEADS-UP"
-        title="Same Partner Already Paired"
-      >
-        <div className="space-y-4">
-          <div className="flex items-start gap-2.5 border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
-            <div>
-              These players already teamed up together during this session. Do
-              you still want to pair them in this queue?
+            <div className="flex justify-end gap-2 pt-2">
+              <TechButton
+                variant="ghost"
+                onClick={() => setPendingRepeatAction(null)}
+              >
+                CANCEL
+              </TechButton>
+              <TechButton
+                variant="solid"
+                onClick={() => {
+                  const action = pendingRepeatAction;
+                  setPendingRepeatAction(null);
+                  action?.execute();
+                }}
+              >
+                CONFIRM ANYWAY
+              </TechButton>
             </div>
           </div>
+        </Modal>
+      </div>
 
-          <div className="space-y-2">
-            {(pendingRepeatAction?.warnings ?? []).map((w, idx) => {
-              const p1 = playerInfoMap.get(w.playerId)?.fullName ?? w.playerId;
-              const p2 =
-                playerInfoMap.get(w.partnerId)?.fullName ?? w.partnerId;
-              return (
-                <div
-                  key={`${w.queueNumber}-${w.teamNumber}-${w.playerId}-${w.partnerId}-${idx}`}
-                  className="font-mono-tech flex items-center justify-between gap-2 border border-[#dde1e7] bg-[#f4f5f7] px-3 py-2 text-xs text-[#0b0c0f]"
-                >
-                  <span>
-                    Queue {w.queueNumber} (Team {w.teamNumber}):{" "}
-                    <strong>{p1}</strong> + <strong>{p2}</strong>
-                  </span>
-                  <span className="border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-800 uppercase">
-                    ×{w.previousMatchCount} PREVIOUS
-                  </span>
-                </div>
-              );
-            })}
+      {/* Floating Drag Preview for Touch & Mouse Dragging */}
+      <DragOverlay dropAnimation={null}>
+        {draggedInfo ? (
+          <div className="no-touch-callout inline-flex items-center gap-2 border-2 border-cyan-600 bg-white px-3 py-2 shadow-xl">
+            <PlayerAvatar
+              avatarUrl={draggedInfo.avatarUrl}
+              fullName={draggedInfo.fullName}
+              sex={draggedInfo.sex}
+              size="sm"
+            />
+            <span className="text-xs font-bold text-[#0b0c0f]">
+              {draggedInfo.fullName}
+            </span>
+            <SkillTierBadge tier={draggedInfo.skillTier} compact />
           </div>
-
-          <div className="flex justify-end gap-2 pt-2">
-            <TechButton
-              variant="ghost"
-              onClick={() => setPendingRepeatAction(null)}
-            >
-              CANCEL
-            </TechButton>
-            <TechButton
-              variant="solid"
-              onClick={() => {
-                const action = pendingRepeatAction;
-                setPendingRepeatAction(null);
-                action?.execute();
-              }}
-            >
-              CONFIRM ANYWAY
-            </TechButton>
-          </div>
-        </div>
-      </Modal>
-    </div>
+        ) : null}
+      </DragOverlay>
+    </DndContext>
   );
 }

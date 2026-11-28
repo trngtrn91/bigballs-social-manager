@@ -34,7 +34,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   return (
     <div className="bg-tech-grid min-h-screen text-[#0b0c0f]">
-      <header className="sticky top-0 z-40 border-b border-[#dde1e7] bg-[#f4f5f7]/85 backdrop-blur-md">
+      <header className="sticky top-0 z-40 border-b border-[#dde1e7] bg-[#f4f5f7]/85 pt-[env(safe-area-inset-top)] backdrop-blur-md">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-3 sm:px-6">
           <div className="flex items-center gap-6">
             <Link href="/" className="flex items-center gap-2.5">
@@ -133,7 +133,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-8">
+      <main className="mx-auto max-w-7xl px-4 py-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:px-6 sm:py-8">
         {children}
       </main>
     </div>

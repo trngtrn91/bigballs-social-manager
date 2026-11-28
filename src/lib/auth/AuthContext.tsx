@@ -6,6 +6,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -25,14 +26,17 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<UserDto | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const userRef = useRef<UserDto | null>(null);
   const router = useRouter();
   const pathname = usePathname();
 
   const refresh = useCallback(async () => {
     try {
       const data = await apiFetch<{ user: UserDto }>("/api/auth/me");
+      userRef.current = data.user;
       setUser(data.user);
     } catch {
+      userRef.current = null;
       setUser(null);
     } finally {
       setIsLoading(false);
@@ -40,8 +44,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    if (pathname === "/login") {
+      setIsLoading(false);
+      return;
+    }
+    if (!userRef.current) {
+      void refresh();
+    } else {
+      setIsLoading(false);
+    }
+  }, [pathname, refresh]);
 
   useEffect(() => {
     if (!isLoading && !user && pathname !== "/login") {
@@ -57,12 +69,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         body: JSON.stringify({ email, password }),
       },
     );
+    userRef.current = data.user;
     setUser(data.user);
+    setIsLoading(false);
     return data.user;
   }, []);
 
   const logout = useCallback(async () => {
     await apiFetch("/api/auth/logout", { method: "POST" });
+    userRef.current = null;
     setUser(null);
     router.replace("/login");
   }, [router]);

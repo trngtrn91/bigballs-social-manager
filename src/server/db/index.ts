@@ -11,12 +11,12 @@ export const pool =
   globalForDb.__bigballsPool ??
   new Pool({
     connectionString: config.databaseUrl,
-    max: 10,
+    max: process.env.NODE_ENV === "production" ? 5 : 10,
+    idleTimeoutMillis: 10_000,
+    connectionTimeoutMillis: 10_000,
   });
 
-if (process.env.NODE_ENV !== "production") {
-  globalForDb.__bigballsPool = pool;
-}
+globalForDb.__bigballsPool = pool;
 
 export const db = drizzle(pool, { schema });
 export type Database = typeof db;

@@ -210,7 +210,9 @@ export function QuantumMatrixCanvas({
     const observer = new ResizeObserver(resize);
     observer.observe(container);
 
-    const filaments = buildFilaments(320);
+    const isCompactOrTouch =
+      width < 900 || window.matchMedia("(pointer: coarse)").matches;
+    const filaments = buildFilaments(isCompactOrTouch ? 170 : 320);
 
     // Preallocated projection buffer to minimize per-frame GC
     const projected = filaments.map((f) => ({

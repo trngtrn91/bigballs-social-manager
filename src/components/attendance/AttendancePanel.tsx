@@ -192,9 +192,187 @@ export function AttendancePanel({
         </div>
       ) : null}
 
-      {/* Roster Table */}
+      {/* Roster Cards (Mobile & iPad Portrait < lg) + Table (Landscape / Desktop lg+) */}
       <TechBracketBox className="overflow-hidden">
-        <div className="overflow-x-auto">
+        <div className="block divide-y divide-[#dde1e7] lg:hidden">
+          {participants.length === 0 ? (
+            <div className="font-mono-tech px-4 py-8 text-center text-xs text-[#5c6370]">
+              No players registered yet. Add players or import from Reclub CSV.
+            </div>
+          ) : (
+            participants.map((p) => (
+              <div key={p.id} className="space-y-3 p-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <PlayerAvatar
+                      avatarUrl={p.player.avatarUrl}
+                      fullName={p.player.fullName}
+                      sex={p.player.sex}
+                      size="md"
+                    />
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold text-[#0b0c0f]">
+                          {p.player.fullName}
+                        </span>
+                        <SexBadge sex={p.player.sex} />
+                        {p.player.isMember ? (
+                          <StatusBadge status="open" label="MEMBER" />
+                        ) : null}
+                      </div>
+                      <div className="font-mono-tech mt-0.5 text-[10px] text-[#5c6370]">
+                        {p.player.reclubId ?? "no reclub"} ·{" "}
+                        {p.payment?.isExempt ? (
+                          <span className="text-cyan-800">
+                            0 ₫ ({p.payment.exemptReason ?? "EXEMPT"})
+                          </span>
+                        ) : p.payment?.amountDue !== null &&
+                          p.payment?.amountDue !== undefined ? (
+                          formatVnd(p.payment.amountDue)
+                        ) : (
+                          "—"
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <StatusBadge status={p.registrationStatus} />
+                    <StatusBadge
+                      status={
+                        p.attendanceStatus === "checked_in"
+                          ? "paid"
+                          : p.attendanceStatus === "absent"
+                            ? "unpaid"
+                            : "draft"
+                      }
+                      label={p.attendanceStatus.replace(/_/g, " ")}
+                    />
+                    <StatusBadge
+                      status={p.pausedForRotation ? "possible_duplicate" : "open"}
+                      label={p.pausedForRotation ? "PAUSED" : "ELIGIBLE"}
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <SkillTierPicker
+                      value={p.player.skillTier}
+                      disabled={isClosed || updateSkillTierMutation.isPending}
+                      compact
+                      onChange={(nextTier) =>
+                        updateSkillTierMutation.mutate({
+                          playerId: p.player.id,
+                          skillTier: nextTier,
+                        })
+                      }
+                    />
+                    {(p.player.noShowCount ?? 0) > 0 ? (
+                      <span
+                        className={`font-mono-tech border px-1.5 py-0.5 text-[9px] uppercase ${
+                          (p.player.noShowCount ?? 0) >= 3
+                            ? "border-rose-300 bg-rose-50 text-rose-700"
+                            : (p.player.noShowCount ?? 0) === 2
+                              ? "border-amber-300 bg-amber-50 text-amber-800"
+                              : "border-[#dde1e7] bg-[#f4f5f7] text-[#5c6370]"
+                        }`}
+                      >
+                        NO-SHOWS: {p.player.noShowCount}
+                      </span>
+                    ) : null}
+                  </div>
+
+                  {!isClosed ? (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <TechButton
+                        size="sm"
+                        variant={
+                          p.attendanceStatus === "checked_in"
+                            ? "solid"
+                            : "bracket"
+                        }
+                        disabled={updateMutation.isPending}
+                        onClick={() =>
+                          updateMutation.mutate({
+                            participantId: p.id,
+                            version: p.version,
+                            attendanceStatus:
+                              p.attendanceStatus === "checked_in"
+                                ? "pending"
+                                : "checked_in",
+                          })
+                        }
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        {p.attendanceStatus === "checked_in"
+                          ? "CHECKED IN"
+                          : "CHECK IN"}
+                      </TechButton>
+
+                      <TechButton
+                        size="sm"
+                        variant={
+                          p.attendanceStatus === "absent" ? "danger" : "ghost"
+                        }
+                        disabled={updateMutation.isPending}
+                        onClick={() =>
+                          updateMutation.mutate({
+                            participantId: p.id,
+                            version: p.version,
+                            attendanceStatus:
+                              p.attendanceStatus === "absent"
+                                ? "pending"
+                                : "absent",
+                          })
+                        }
+                      >
+                        <UserX className="h-3.5 w-3.5" />
+                        ABSENT
+                      </TechButton>
+
+                      <TechButton
+                        size="sm"
+                        variant="ghost"
+                        disabled={updateMutation.isPending}
+                        onClick={() =>
+                          updateMutation.mutate({
+                            participantId: p.id,
+                            version: p.version,
+                            pausedForRotation: !p.pausedForRotation,
+                          })
+                        }
+                        title={
+                          p.pausedForRotation
+                            ? "Resume for rotations"
+                            : "Pause from rotations"
+                        }
+                      >
+                        {p.pausedForRotation ? (
+                          <Play className="h-3.5 w-3.5" />
+                        ) : (
+                          <Pause className="h-3.5 w-3.5" />
+                        )}
+                      </TechButton>
+
+                      <button
+                        type="button"
+                        onClick={() => removeMutation.mutate(p.id)}
+                        disabled={removeMutation.isPending}
+                        className="inline-flex min-h-[36px] min-w-[36px] cursor-pointer items-center justify-center border border-[#dde1e7] p-1.5 text-[#5c6370] hover:border-rose-300 hover:text-rose-600"
+                        title="Remove from session"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="hidden overflow-x-auto lg:block">
           <table className="w-full border-collapse text-left">
             <thead>
               <tr className="font-mono-tech border-b border-[#dde1e7] bg-white/80 text-[10px] tracking-[0.14em] text-[#5c6370] uppercase">

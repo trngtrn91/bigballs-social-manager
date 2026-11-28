@@ -26,7 +26,7 @@ export function Modal({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#07090f]/55 p-4 backdrop-blur-xs">
       <TechBracketBox
-        className={`w-full ${maxWidthClass} max-h-[90vh] overflow-y-auto bg-white p-6 shadow-2xl`}
+        className={`w-full ${maxWidthClass} max-h-[90dvh] overflow-y-auto bg-white p-6 shadow-2xl`}
       >
         <div className="flex items-start justify-between gap-4 border-b border-[#dde1e7] pb-4">
           <div>
@@ -42,7 +42,7 @@ export function Modal({
           <button
             type="button"
             onClick={onClose}
-            className="cursor-pointer border border-[#dde1e7] p-1.5 text-[#5c6370] transition hover:border-[#0b0c0f] hover:text-[#0b0c0f]"
+            className="inline-flex min-h-[40px] min-w-[40px] cursor-pointer items-center justify-center border border-[#dde1e7] p-1.5 text-[#5c6370] transition hover:border-[#0b0c0f] hover:text-[#0b0c0f]"
             aria-label="Close modal"
           >
             <X className="h-4 w-4" />

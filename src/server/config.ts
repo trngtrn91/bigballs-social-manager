@@ -18,7 +18,7 @@ export const config = {
     return secret;
   },
   get jwtExpiresIn(): string {
-    return process.env.JWT_EXPIRES_IN?.trim() || "12h";
+    return process.env.JWT_EXPIRES_IN?.trim() || "7d";
   },
   get defaultCurrency(): string {
     return process.env.DEFAULT_CURRENCY?.trim() || "VND";
