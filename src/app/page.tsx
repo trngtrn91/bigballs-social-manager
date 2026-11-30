@@ -1,18 +1,31 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, Calendar, Download, Layers, Plus, Users } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  ArrowRight,
+  Calendar,
+  Download,
+  Layers,
+  UserPlus,
+  Users,
+} from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { PlayerAvatar } from "@/components/players/PlayerAvatar";
-import { SexBadge } from "@/components/players/SkillTierPicker";
+import { SexBadge, SkillTierPicker } from "@/components/players/SkillTierPicker";
 import { ReclubImportModal } from "@/components/reclub/ReclubImportModal";
+import { Modal } from "@/components/ui/Modal";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { TechBracketBox } from "@/components/ui/TechBracketBox";
 import { TechButton } from "@/components/ui/TechButton";
 import { TechStatCard } from "@/components/ui/TechStatCard";
-import { apiFetch, formatTimeShort, formatVnd } from "@/lib/api/client";
-import type { DashboardSummaryDto, SessionDto } from "@/types/api";
+import { ClientApiError, apiFetch, formatTimeShort, formatVnd } from "@/lib/api/client";
+import type {
+  DashboardSummaryDto,
+  PlayerSex,
+  PlayerSkillTier,
+  SessionDto,
+} from "@/types/api";
 
 function SessionSection({
   title,
@@ -162,10 +175,70 @@ function SessionSection({
 }
 
 export default function DashboardPage() {
+  const queryClient = useQueryClient();
   const [reclubOpen, setReclubOpen] = useState(false);
+  const [newPlayerOpen, setNewPlayerOpen] = useState(false);
+  const [playerName, setPlayerName] = useState("");
+  const [playerSex, setPlayerSex] = useState<PlayerSex | null>(null);
+  const [playerTier, setPlayerTier] = useState<PlayerSkillTier>("red");
+  const [playerPhone, setPlayerPhone] = useState("");
+  const [playerMember, setPlayerMember] = useState(false);
+  const [walkInSessionId, setWalkInSessionId] = useState("");
+  const [playerError, setPlayerError] = useState<string | null>(null);
+
   const { data, isLoading, error } = useQuery({
     queryKey: ["dashboard"],
     queryFn: () => apiFetch<DashboardSummaryDto>("/api/dashboard"),
+  });
+
+  const createPlayerMutation = useMutation({
+    mutationFn: async () => {
+      const payload = {
+        fullName: playerName.trim(),
+        sex: playerSex,
+        skillTier: playerTier,
+        phone: playerPhone.trim() || null,
+        isMember: playerMember,
+      };
+      if (walkInSessionId) {
+        return apiFetch(`/api/sessions/${walkInSessionId}/participants`, {
+          method: "POST",
+          body: JSON.stringify({
+            newPlayer: payload,
+            registrationStatus: "walk_in",
+            autoExpandCapacity: true,
+          }),
+        });
+      }
+      return apiFetch("/api/players", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    },
+    onSuccess: () => {
+      const targetSid = walkInSessionId;
+      setNewPlayerOpen(false);
+      setPlayerName("");
+      setPlayerSex(null);
+      setPlayerTier("red");
+      setPlayerPhone("");
+      setPlayerMember(false);
+      setWalkInSessionId("");
+      setPlayerError(null);
+      void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      void queryClient.invalidateQueries({ queryKey: ["players"] });
+      if (targetSid) {
+        void queryClient.invalidateQueries({ queryKey: ["session", targetSid] });
+        void queryClient.invalidateQueries({
+          queryKey: ["session", targetSid, "participants"],
+        });
+      }
+    },
+    onError: (err) => {
+      setPlayerError(
+        err instanceof ClientApiError ? err.message : "Failed to create player",
+      );
+    },
   });
 
   if (isLoading) {
@@ -201,6 +274,19 @@ export default function DashboardPage() {
         </div>
 
         <div className="flex flex-wrap gap-3">
+          <TechButton
+            variant="bracket"
+            onClick={() => {
+              setPlayerError(null);
+              if (data.activeSessions[0] && !walkInSessionId) {
+                setWalkInSessionId(data.activeSessions[0].id);
+              }
+              setNewPlayerOpen(true);
+            }}
+          >
+            <UserPlus className="h-3.5 w-3.5" />
+            NEW PLAYER
+          </TechButton>
           <Link href="/players">
             <TechButton variant="bracket">
               <Users className="h-3.5 w-3.5" />
@@ -217,12 +303,6 @@ export default function DashboardPage() {
             <Download className="h-3.5 w-3.5" />
             IMPORT FROM RECLUB
           </TechButton>
-          <Link href="/sessions/new">
-            <TechButton variant="bracket">
-              <Plus className="h-3.5 w-3.5" />
-              CREATE SESSION
-            </TechButton>
-          </Link>
         </div>
       </div>
 
@@ -264,7 +344,7 @@ export default function DashboardPage() {
         overline="SCHEDULED PIPELINE"
         title="Upcoming & Draft Sessions"
         sessions={data.upcomingSessions}
-        emptyLabel="No upcoming sessions yet. Create one from a template."
+        emptyLabel="No upcoming sessions yet. Import a meet or club schedule from Reclub."
       />
 
       <SessionSection
@@ -284,6 +364,136 @@ export default function DashboardPage() {
       </div>
 
       <ReclubImportModal open={reclubOpen} onClose={() => setReclubOpen(false)} />
+
+      <Modal
+        open={newPlayerOpen}
+        onClose={() => setNewPlayerOpen(false)}
+        overline="WALK-IN / CENTRAL ROSTER"
+        title="Create New Player"
+      >
+        <div className="space-y-4">
+          {playerError ? (
+            <div className="font-mono-tech border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+              {playerError}
+            </div>
+          ) : null}
+
+          <div>
+            <label className="font-mono-tech block text-[10px] text-[#5c6370] uppercase">
+              PLAYER FULL NAME *
+            </label>
+            <input
+              type="text"
+              value={playerName}
+              onChange={(e) => setPlayerName(e.target.value)}
+              placeholder="e.g. Nguyễn Văn A"
+              className="mt-1 min-h-[40px] w-full border border-[#dde1e7] bg-white px-3 py-2 text-sm text-[#0b0c0f]"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="font-mono-tech block text-[10px] text-[#5c6370] uppercase">
+                SEX
+              </label>
+              <div className="mt-1 inline-flex w-full border border-[#dde1e7] bg-white">
+                {(
+                  [
+                    { value: "male", label: "M" },
+                    { value: "female", label: "F" },
+                    { value: "other", label: "OTHER" },
+                    { value: null, label: "—" },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.label}
+                    type="button"
+                    onClick={() => setPlayerSex(opt.value)}
+                    className={`font-mono-tech min-h-[36px] flex-1 cursor-pointer px-2 py-1 text-[10px] font-semibold uppercase transition ${
+                      playerSex === opt.value
+                        ? "bg-[#0b0c0f] text-white"
+                        : "text-[#5c6370] hover:bg-[#f4f5f7]"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="font-mono-tech block text-[10px] text-[#5c6370] uppercase">
+                SKILL COLOR
+              </label>
+              <div className="mt-1">
+                <SkillTierPicker value={playerTier} onChange={setPlayerTier} />
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <label className="font-mono-tech block text-[10px] text-[#5c6370] uppercase">
+              PHONE (OPTIONAL)
+            </label>
+            <input
+              type="text"
+              value={playerPhone}
+              onChange={(e) => setPlayerPhone(e.target.value)}
+              placeholder="09xx..."
+              className="font-mono-tech mt-1 min-h-[40px] w-full border border-[#dde1e7] bg-white px-3 py-2 text-xs text-[#0b0c0f]"
+            />
+          </div>
+
+          <label className="flex min-h-[34px] cursor-pointer items-center gap-2 text-xs text-[#0b0c0f]">
+            <input
+              type="checkbox"
+              checked={playerMember}
+              onChange={(e) => setPlayerMember(e.target.checked)}
+            />
+            <span>Club Member (exempt from session ticket fee)</span>
+          </label>
+
+          <div>
+            <label className="font-mono-tech block text-[10px] text-[#5c6370] uppercase">
+              ALSO ADD AS WALK-IN TO SESSION (OPTIONAL)
+            </label>
+            <select
+              value={walkInSessionId}
+              onChange={(e) => setWalkInSessionId(e.target.value)}
+              className="font-mono-tech mt-1 min-h-[40px] w-full border border-[#dde1e7] bg-white px-3 py-2 text-xs"
+            >
+              <option value="">-- Database only (do not enroll yet) --</option>
+              {[...data.activeSessions, ...data.upcomingSessions].map((s) => (
+                <option key={s.id} value={s.id}>
+                  [{s.status.toUpperCase()}] {s.name} ({s.sessionDate}{" "}
+                  {formatTimeShort(s.startTime)})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <TechButton
+              variant="ghost"
+              onClick={() => setNewPlayerOpen(false)}
+            >
+              CANCEL
+            </TechButton>
+            <TechButton
+              variant="solid"
+              disabled={!playerName.trim() || createPlayerMutation.isPending}
+              onClick={() => createPlayerMutation.mutate()}
+            >
+              <UserPlus className="h-3.5 w-3.5" />
+              {createPlayerMutation.isPending
+                ? "SAVING..."
+                : walkInSessionId
+                  ? "CREATE & CHECK IN"
+                  : "CREATE PLAYER"}
+            </TechButton>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

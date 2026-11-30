@@ -1,10 +1,9 @@
 "use client";
 
-import { LogOut, Plus } from "lucide-react";
+import { LogOut } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
-import { TechButton } from "@/components/ui/TechButton";
 import { cn } from "@/lib/api/client";
 import { useAuth } from "@/lib/auth/AuthContext";
 
@@ -112,13 +111,6 @@ export function AppShell({ children }: { children: ReactNode }) {
                 [{user.role}]
               </span>
             </div>
-
-            <Link href="/sessions/new">
-              <TechButton size="sm" variant="solid">
-                <Plus className="h-3.5 w-3.5" />
-                NEW SESSION
-              </TechButton>
-            </Link>
 
             <button
               type="button"

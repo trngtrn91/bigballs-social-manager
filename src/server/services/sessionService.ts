@@ -4,6 +4,7 @@ import { db } from "../db";
 import {
   courtAvailability,
   courts,
+  matches,
   payments,
   players,
   sessionHosts,
@@ -474,9 +475,18 @@ export const sessionService = {
     actor: SafeUser,
     sessionId: string,
     input: {
-      playerId: string;
+      playerId?: string;
+      newPlayer?: {
+        fullName: string;
+        sex?: "male" | "female" | "other" | null;
+        skillTier?: "green" | "red" | "orange";
+        phone?: string | null;
+        isMember?: boolean;
+        notes?: string | null;
+      };
       registrationStatus?: "registered" | "walk_in";
       ticketPriceOverride?: number | null;
+      autoExpandCapacity?: boolean;
     },
   ) {
     const { session } = await requireSessionPermission(
@@ -486,13 +496,22 @@ export const sessionService = {
       { requireWritable: true },
     );
 
-    const [player] = await db
-      .select()
-      .from(players)
-      .where(eq(players.id, input.playerId))
-      .limit(1);
-    if (!player) {
-      throw new NotFoundError("Player not found");
+    let existingPlayerRow: typeof players.$inferSelect | null = null;
+    if (!input.newPlayer) {
+      if (!input.playerId) {
+        throw new ValidationError("Either playerId or newPlayer is required");
+      }
+      const [found] = await db
+        .select()
+        .from(players)
+        .where(eq(players.id, input.playerId))
+        .limit(1);
+      if (!found) {
+        throw new NotFoundError("Player not found");
+      }
+      existingPlayerRow = found;
+    } else if (!input.newPlayer.fullName.trim()) {
+      throw new ValidationError("Player full name is required");
     }
 
     const existingRows = await db
@@ -503,9 +522,9 @@ export const sessionService = {
     const activeCount = existingRows.filter(
       (r) => r.registrationStatus !== "removed",
     ).length;
-    const existingForPlayer = existingRows.find(
-      (r) => r.playerId === input.playerId,
-    );
+    const existingForPlayer = existingPlayerRow
+      ? existingRows.find((r) => r.playerId === existingPlayerRow.id)
+      : undefined;
 
     if (
       existingForPlayer &&
@@ -514,73 +533,120 @@ export const sessionService = {
       throw new ConflictError("Player is already registered in this session");
     }
 
-    if (activeCount >= session.maxCapacity) {
+    const needsCapacityBump = activeCount >= session.maxCapacity;
+    if (needsCapacityBump && !input.autoExpandCapacity) {
       throw new ValidationError(
         `Session is at maximum capacity (${activeCount}/${session.maxCapacity})`,
       );
     }
 
     const regStatus = input.registrationStatus ?? "registered";
-    const isExemptByMembership =
-      player.isMember && input.ticketPriceOverride === undefined;
-    const amountDue = isExemptByMembership
-      ? 0
-      : (input.ticketPriceOverride ?? session.ticketPrice);
-    const exemptReason = isExemptByMembership ? "membership" : null;
 
-    const participant = await db.transaction(async (tx) => {
-      if (existingForPlayer) {
-        const [reactivated] = await tx
-          .update(sessionParticipants)
-          .set({
+    const { participant, resolvedPlayerId, amountDue } = await db.transaction(
+      async (tx) => {
+        let playerRow = existingPlayerRow;
+        if (!playerRow && input.newPlayer) {
+          const [createdPlayer] = await tx
+            .insert(players)
+            .values({
+              fullName: input.newPlayer.fullName.trim(),
+              phone: input.newPlayer.phone?.trim() || null,
+              sex: input.newPlayer.sex ?? null,
+              skillTier: input.newPlayer.skillTier ?? "red",
+              isMember: input.newPlayer.isMember ?? false,
+              notes: input.newPlayer.notes?.trim() || null,
+            })
+            .returning();
+          playerRow = createdPlayer;
+        }
+
+        if (!playerRow) {
+          throw new ValidationError("Failed to resolve player");
+        }
+
+        const isExemptByMembership =
+          playerRow.isMember &&
+          (input.ticketPriceOverride === undefined ||
+            input.ticketPriceOverride === null);
+        const computedDue = isExemptByMembership
+          ? 0
+          : (input.ticketPriceOverride ?? session.ticketPrice);
+        const exemptReason = isExemptByMembership ? "membership" : null;
+
+        if (needsCapacityBump && input.autoExpandCapacity) {
+          await tx
+            .update(sessions)
+            .set({
+              maxCapacity: activeCount + 1,
+              version: sql`${sessions.version} + 1`,
+              updatedAt: new Date(),
+            })
+            .where(eq(sessions.id, sessionId));
+        }
+
+        if (existingForPlayer) {
+          const [reactivated] = await tx
+            .update(sessionParticipants)
+            .set({
+              registrationStatus: regStatus,
+              attendanceStatus:
+                regStatus === "walk_in" ? "checked_in" : "pending",
+              checkedInAt: regStatus === "walk_in" ? new Date() : null,
+              pausedForRotation: false,
+              ticketPriceOverride: input.ticketPriceOverride ?? null,
+              version: existingForPlayer.version + 1,
+              updatedAt: new Date(),
+            })
+            .where(eq(sessionParticipants.id, existingForPlayer.id))
+            .returning();
+
+          await tx
+            .update(payments)
+            .set({
+              amountDue: computedDue,
+              isExempt: isExemptByMembership,
+              exemptReason,
+              updatedAt: new Date(),
+            })
+            .where(eq(payments.sessionParticipantId, reactivated.id));
+
+          return {
+            participant: reactivated,
+            resolvedPlayerId: playerRow.id,
+            amountDue: computedDue,
+          };
+        }
+
+        const [created] = await tx
+          .insert(sessionParticipants)
+          .values({
+            sessionId,
+            playerId: playerRow.id,
             registrationStatus: regStatus,
             attendanceStatus:
               regStatus === "walk_in" ? "checked_in" : "pending",
             checkedInAt: regStatus === "walk_in" ? new Date() : null,
             ticketPriceOverride: input.ticketPriceOverride ?? null,
-            version: existingForPlayer.version + 1,
-            updatedAt: new Date(),
           })
-          .where(eq(sessionParticipants.id, existingForPlayer.id))
           .returning();
 
-        await tx
-          .update(payments)
-          .set({
-            amountDue,
-            isExempt: isExemptByMembership,
-            exemptReason,
-            updatedAt: new Date(),
-          })
-          .where(eq(payments.sessionParticipantId, reactivated.id));
+        await tx.insert(payments).values({
+          sessionParticipantId: created.id,
+          amountDue: computedDue,
+          amountPaid: 0,
+          status: "unpaid",
+          verificationStatus: "unverified",
+          isExempt: isExemptByMembership,
+          exemptReason,
+        });
 
-        return reactivated;
-      }
-
-      const [created] = await tx
-        .insert(sessionParticipants)
-        .values({
-          sessionId,
-          playerId: input.playerId,
-          registrationStatus: regStatus,
-          attendanceStatus: regStatus === "walk_in" ? "checked_in" : "pending",
-          checkedInAt: regStatus === "walk_in" ? new Date() : null,
-          ticketPriceOverride: input.ticketPriceOverride ?? null,
-        })
-        .returning();
-
-      await tx.insert(payments).values({
-        sessionParticipantId: created.id,
-        amountDue,
-        amountPaid: 0,
-        status: "unpaid",
-        verificationStatus: "unverified",
-        isExempt: isExemptByMembership,
-        exemptReason,
-      });
-
-      return created;
-    });
+        return {
+          participant: created,
+          resolvedPlayerId: playerRow.id,
+          amountDue: computedDue,
+        };
+      },
+    );
 
     await auditService.record({
       sessionId,
@@ -589,9 +655,10 @@ export const sessionService = {
       entityId: participant.id,
       action: "participant.registered",
       afterData: {
-        playerId: input.playerId,
+        playerId: resolvedPlayerId,
         registrationStatus: regStatus,
         amountDue,
+        createdInlinePlayer: Boolean(input.newPlayer),
       },
     });
 
@@ -792,5 +859,396 @@ export const sessionService = {
     });
 
     return { removed: true, participantId };
+  },
+
+  async previewMergeSession(
+    actor: SafeUser,
+    targetSessionId: string,
+    sourceSessionId: string,
+  ) {
+    if (targetSessionId === sourceSessionId) {
+      throw new ValidationError("Cannot merge a session into itself");
+    }
+
+    const { session: target } = await requireSessionPermission(
+      actor,
+      targetSessionId,
+      "manageSession",
+      { requireWritable: true },
+    );
+    const { session: source } = await requireSessionPermission(
+      actor,
+      sourceSessionId,
+      "view",
+      { requireWritable: false },
+    );
+
+    const [targetActiveRows, sourceRows, sourceInProgressMatches] =
+      await Promise.all([
+        db
+          .select({ playerId: sessionParticipants.playerId })
+          .from(sessionParticipants)
+          .where(
+            and(
+              eq(sessionParticipants.sessionId, targetSessionId),
+              ne(sessionParticipants.registrationStatus, "removed"),
+            ),
+          ),
+        db
+          .select({
+            playerId: sessionParticipants.playerId,
+            attendanceStatus: sessionParticipants.attendanceStatus,
+            fullName: players.fullName,
+            sex: players.sex,
+            skillTier: players.skillTier,
+            isMember: players.isMember,
+          })
+          .from(sessionParticipants)
+          .innerJoin(players, eq(sessionParticipants.playerId, players.id))
+          .where(
+            and(
+              eq(sessionParticipants.sessionId, sourceSessionId),
+              ne(sessionParticipants.registrationStatus, "removed"),
+            ),
+          ),
+        db
+          .select({ id: matches.id })
+          .from(matches)
+          .where(
+            and(
+              eq(matches.sessionId, sourceSessionId),
+              eq(matches.status, "in_progress"),
+            ),
+          ),
+      ]);
+
+    const targetPlayerIds = new Set(targetActiveRows.map((r) => r.playerId));
+    const newPlayers = sourceRows.filter(
+      (r) => !targetPlayerIds.has(r.playerId),
+    );
+    const overlapPlayersCount = sourceRows.length - newPlayers.length;
+    const incomingCheckedInCount = sourceRows.filter(
+      (r) => r.attendanceStatus === "checked_in",
+    ).length;
+
+    const projectedTotalPlayers = targetActiveRows.length + newPlayers.length;
+    const projectedMaxCapacity = Math.max(
+      target.maxCapacity,
+      projectedTotalPlayers,
+    );
+    const projectedEndTime =
+      source.endTime > target.endTime ? source.endTime : target.endTime;
+
+    return {
+      sourceSession: {
+        id: source.id,
+        name: source.name,
+        sessionDate: source.sessionDate,
+        startTime: source.startTime,
+        endTime: source.endTime,
+        ticketPrice: source.ticketPrice,
+        status: source.status,
+        reclubMeetCode: source.reclubMeetCode,
+      },
+      targetSession: {
+        id: target.id,
+        name: target.name,
+        endTime: target.endTime,
+        maxCapacity: target.maxCapacity,
+        activeCount: targetActiveRows.length,
+      },
+      newPlayersCount: newPlayers.length,
+      overlapPlayersCount,
+      incomingCheckedInCount,
+      sourceInProgressMatchesCount: sourceInProgressMatches.length,
+      projectedTotalPlayers,
+      projectedMaxCapacity,
+      projectedEndTime,
+      newPlayersPreview: newPlayers,
+    };
+  },
+
+  async mergeSessionInto(
+    actor: SafeUser,
+    targetSessionId: string,
+    input: {
+      sourceSessionId: string;
+      closeSourceSession?: boolean;
+      extendSchedule?: boolean;
+      checkInAllIncoming?: boolean;
+    },
+  ) {
+    if (targetSessionId === input.sourceSessionId) {
+      throw new ValidationError("Cannot merge a session into itself");
+    }
+
+    const closeSource = input.closeSourceSession !== false;
+    const extendSchedule = input.extendSchedule !== false;
+    const checkInAllIncoming = Boolean(input.checkInAllIncoming);
+
+    const { session: target } = await requireSessionPermission(
+      actor,
+      targetSessionId,
+      "manageSession",
+      { requireWritable: true },
+    );
+    const { session: source } = await requireSessionPermission(
+      actor,
+      input.sourceSessionId,
+      closeSource ? "manageSession" : "view",
+      { requireWritable: closeSource },
+    );
+
+    if (closeSource) {
+      const liveSourceMatches = await db
+        .select({ id: matches.id })
+        .from(matches)
+        .where(
+          and(
+            eq(matches.sessionId, input.sourceSessionId),
+            eq(matches.status, "in_progress"),
+          ),
+        );
+      if (liveSourceMatches.length > 0) {
+        throw new ValidationError(
+          "Finish or cancel active matches in the source session before closing it, or uncheck 'Close source session'.",
+        );
+      }
+    }
+
+    const now = new Date();
+
+    const summary = await db.transaction(async (tx) => {
+      const [sourceRows, targetAllRows, targetCourts] = await Promise.all([
+        tx
+          .select({
+            participant: sessionParticipants,
+            player: players,
+            payment: payments,
+          })
+          .from(sessionParticipants)
+          .innerJoin(players, eq(sessionParticipants.playerId, players.id))
+          .leftJoin(
+            payments,
+            eq(payments.sessionParticipantId, sessionParticipants.id),
+          )
+          .where(
+            and(
+              eq(sessionParticipants.sessionId, input.sourceSessionId),
+              ne(sessionParticipants.registrationStatus, "removed"),
+            ),
+          ),
+        tx
+          .select()
+          .from(sessionParticipants)
+          .where(eq(sessionParticipants.sessionId, targetSessionId)),
+        tx
+          .select({ id: courts.id })
+          .from(courts)
+          .where(eq(courts.sessionId, targetSessionId)),
+      ]);
+
+      const targetByPlayerId = new Map(
+        targetAllRows.map((row) => [row.playerId, row]),
+      );
+      const targetActiveCount = targetAllRows.filter(
+        (r) => r.registrationStatus !== "removed",
+      ).length;
+
+      let addedCount = 0;
+      let overlapCount = 0;
+      let promotedCheckInCount = 0;
+
+      for (const src of sourceRows) {
+        const sp = src.participant;
+        const targetExisting = targetByPlayerId.get(sp.playerId);
+        const wantCheckedIn =
+          checkInAllIncoming || sp.attendanceStatus === "checked_in";
+
+        if (targetExisting && targetExisting.registrationStatus !== "removed") {
+          overlapCount++;
+          if (
+            wantCheckedIn &&
+            targetExisting.attendanceStatus === "pending"
+          ) {
+            await tx
+              .update(sessionParticipants)
+              .set({
+                attendanceStatus: "checked_in",
+                checkedInAt: sp.checkedInAt ?? now,
+                version: targetExisting.version + 1,
+                updatedAt: now,
+              })
+              .where(eq(sessionParticipants.id, targetExisting.id));
+            promotedCheckInCount++;
+          }
+          continue;
+        }
+
+        addedCount++;
+        const nextAttendance = checkInAllIncoming
+          ? "checked_in"
+          : sp.attendanceStatus;
+        const nextCheckedInAt =
+          nextAttendance === "checked_in" ? (sp.checkedInAt ?? now) : null;
+
+        const priceOverride =
+          sp.ticketPriceOverride !== null
+            ? sp.ticketPriceOverride
+            : source.ticketPrice !== target.ticketPrice
+              ? source.ticketPrice
+              : null;
+
+        const isExempt = src.payment?.isExempt ?? src.player.isMember;
+        const exemptReason =
+          src.payment?.exemptReason ??
+          (src.player.isMember ? "membership" : null);
+        const amountDue = isExempt
+          ? 0
+          : (src.payment?.amountDue ?? priceOverride ?? target.ticketPrice);
+        const amountPaid = src.payment?.amountPaid ?? 0;
+        const payStatus = src.payment?.status ?? "unpaid";
+        const payMethod = src.payment?.paymentMethod ?? null;
+        const verifyStatus = src.payment?.verificationStatus ?? "unverified";
+
+        if (targetExisting) {
+          const [reactivated] = await tx
+            .update(sessionParticipants)
+            .set({
+              registrationStatus: sp.registrationStatus,
+              attendanceStatus: nextAttendance,
+              checkedInAt: nextCheckedInAt,
+              pausedForRotation: sp.pausedForRotation,
+              ticketPriceOverride: priceOverride,
+              version: targetExisting.version + 1,
+              updatedAt: now,
+            })
+            .where(eq(sessionParticipants.id, targetExisting.id))
+            .returning();
+
+          await tx
+            .update(payments)
+            .set({
+              amountDue,
+              amountPaid,
+              status: payStatus,
+              paymentMethod: payMethod,
+              verificationStatus: verifyStatus,
+              isExempt,
+              exemptReason,
+              updatedAt: now,
+            })
+            .where(eq(payments.sessionParticipantId, reactivated.id));
+        } else {
+          const [created] = await tx
+            .insert(sessionParticipants)
+            .values({
+              sessionId: targetSessionId,
+              playerId: sp.playerId,
+              registrationStatus: sp.registrationStatus,
+              attendanceStatus: nextAttendance,
+              checkedInAt: nextCheckedInAt,
+              pausedForRotation: sp.pausedForRotation,
+              ticketPriceOverride: priceOverride,
+            })
+            .returning();
+
+          await tx.insert(payments).values({
+            sessionParticipantId: created.id,
+            amountDue,
+            amountPaid,
+            status: payStatus,
+            paymentMethod: payMethod,
+            verificationStatus: verifyStatus,
+            isExempt,
+            exemptReason,
+          });
+        }
+      }
+
+      const newActiveTotal = targetActiveCount + addedCount;
+      const nextMaxCapacity = Math.max(target.maxCapacity, newActiveTotal);
+      const nextEndTime =
+        extendSchedule && source.endTime > target.endTime
+          ? source.endTime
+          : target.endTime;
+
+      await tx
+        .update(sessions)
+        .set({
+          maxCapacity: nextMaxCapacity,
+          endTime: nextEndTime,
+          version: sql`${sessions.version} + 1`,
+          updatedAt: now,
+        })
+        .where(eq(sessions.id, targetSessionId));
+
+      if (nextEndTime > target.endTime && targetCourts.length > 0) {
+        await tx
+          .update(courtAvailability)
+          .set({ availableUntil: nextEndTime })
+          .where(
+            and(
+              inArray(
+                courtAvailability.courtId,
+                targetCourts.map((c) => c.id),
+              ),
+              eq(courtAvailability.availableUntil, target.endTime),
+            ),
+          );
+      }
+
+      const shouldCloseSource = closeSource && source.status !== "closed";
+      if (shouldCloseSource) {
+        await tx
+          .update(sessions)
+          .set({
+            status: "closed",
+            closedAt: now,
+            closedBy: actor.id,
+            version: sql`${sessions.version} + 1`,
+            updatedAt: now,
+          })
+          .where(eq(sessions.id, source.id));
+      }
+
+      return {
+        addedCount,
+        overlapCount,
+        promotedCheckInCount,
+        closedSource: shouldCloseSource,
+        targetEndTime: nextEndTime,
+        targetMaxCapacity: nextMaxCapacity,
+      };
+    });
+
+    await auditService.record({
+      sessionId: targetSessionId,
+      actorUserId: actor.id,
+      entityType: "session",
+      entityId: targetSessionId,
+      action: "session.merged",
+      afterData: {
+        sourceSessionId: input.sourceSessionId,
+        sourceName: source.name,
+        ...summary,
+      },
+    });
+
+    if (summary.closedSource) {
+      await auditService.record({
+        sessionId: input.sourceSessionId,
+        actorUserId: actor.id,
+        entityType: "session",
+        entityId: input.sourceSessionId,
+        action: "session.merged_into",
+        afterData: {
+          targetSessionId,
+          targetName: target.name,
+        },
+      });
+    }
+
+    return summary;
   },
 };

@@ -6,6 +6,7 @@ interface TechBracketBoxProps {
   className?: string;
   variant?: "light" | "dark";
   bracketColor?: string;
+  solid?: boolean;
 }
 
 export function TechBracketBox({
@@ -13,6 +14,7 @@ export function TechBracketBox({
   className,
   variant = "light",
   bracketColor,
+  solid = false,
 }: TechBracketBoxProps) {
   const colorClass =
     bracketColor ??
@@ -24,7 +26,9 @@ export function TechBracketBox({
         "relative border",
         variant === "dark"
           ? "glass-panel-dark border-white/12 text-white"
-          : "glass-panel border-[#dde1e7]",
+          : solid
+            ? "border-[#dde1e7] bg-white/95"
+            : "glass-panel border-[#dde1e7]",
         className,
       )}
     >

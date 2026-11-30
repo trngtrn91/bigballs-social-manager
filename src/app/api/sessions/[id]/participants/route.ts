@@ -4,11 +4,26 @@ import { requireAuth } from "@/server/auth/guards";
 import { handleRouteError, jsonOk } from "@/server/http/response";
 import { sessionService } from "@/server/services/sessionService";
 
-const registerSchema = z.object({
-  playerId: z.string().uuid(),
-  registrationStatus: z.enum(["registered", "walk_in"]).default("registered"),
-  ticketPriceOverride: z.number().int().min(0).nullable().optional(),
+const newPlayerSchema = z.object({
+  fullName: z.string().trim().min(1).max(255),
+  sex: z.enum(["male", "female", "other"]).nullable().optional(),
+  skillTier: z.enum(["green", "red", "orange"]).optional(),
+  phone: z.string().max(64).nullable().optional(),
+  isMember: z.boolean().optional(),
+  notes: z.string().max(2000).nullable().optional(),
 });
+
+const registerSchema = z
+  .object({
+    playerId: z.string().uuid().optional(),
+    newPlayer: newPlayerSchema.optional(),
+    registrationStatus: z.enum(["registered", "walk_in"]).default("registered"),
+    ticketPriceOverride: z.number().int().min(0).nullable().optional(),
+    autoExpandCapacity: z.boolean().optional(),
+  })
+  .refine((v) => Boolean(v.playerId || v.newPlayer), {
+    message: "Either playerId or newPlayer is required",
+  });
 
 export async function GET(
   request: NextRequest,

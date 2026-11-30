@@ -4,18 +4,22 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
   ExternalLink,
+  GitMerge,
+  Plus,
   RefreshCw,
   Shield,
   Sun,
   Users,
 } from "lucide-react";
 import { useParams } from "next/navigation";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { AttendancePanel } from "@/components/attendance/AttendancePanel";
 import { CourtsPanel } from "@/components/courts/CourtsPanel";
 import { MatchesAndStatsPanel } from "@/components/matches/MatchesAndStatsPanel";
+import { SkillTierPicker } from "@/components/players/SkillTierPicker";
 import { ReclubResyncModal } from "@/components/reclub/ReclubResyncModal";
 import { QueueBoard } from "@/components/rotations/QueueBoard";
+import { MergeSessionModal } from "@/components/sessions/MergeSessionModal";
 import { Modal } from "@/components/ui/Modal";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { TechBracketBox } from "@/components/ui/TechBracketBox";
@@ -29,6 +33,8 @@ import {
 } from "@/lib/api/client";
 import type {
   PlayerDto,
+  PlayerSex,
+  PlayerSkillTier,
   SelectableHostDto,
   SessionDetailDto,
   SessionParticipantDto,
@@ -42,7 +48,7 @@ export default function SessionWorkspacePage() {
   const queryClient = useQueryClient();
   const wakeLock = useWakeLock();
 
-  const [tab, setTab] = useState<TabKey>("overview");
+  const [tab, setTab] = useState<TabKey>("rotations");
   const [conflictMsg, setConflictMsg] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [resyncOpen, setResyncOpen] = useState(false);
@@ -55,12 +61,20 @@ export default function SessionWorkspacePage() {
   const [editCapacity, setEditCapacity] = useState(20);
   const [editTarget, setEditTarget] = useState(9);
 
-  // Register Participant Modal
+  // Register / Walk-in Player Modal
   const [registerOpen, setRegisterOpen] = useState(false);
+  const [registerMode, setRegisterMode] = useState<"new" | "existing">("new");
+  const [existingSearch, setExistingSearch] = useState("");
   const [selectedPlayerId, setSelectedPlayerId] = useState("");
   const [regType, setRegType] = useState<"registered" | "walk_in">(
-    "registered",
+    "walk_in",
   );
+  const [autoExpandCapacity, setAutoExpandCapacity] = useState(true);
+  const [newPlayerName, setNewPlayerName] = useState("");
+  const [newPlayerSex, setNewPlayerSex] = useState<PlayerSex | null>(null);
+  const [newPlayerTier, setNewPlayerTier] = useState<PlayerSkillTier>("red");
+  const [newPlayerPhone, setNewPlayerPhone] = useState("");
+  const [mergeOpen, setMergeOpen] = useState(false);
 
   // Sub-host quick edit
   const [hostsOpen, setHostsOpen] = useState(false);
@@ -186,16 +200,43 @@ export default function SessionWorkspacePage() {
     mutationFn: () =>
       apiFetch(`/api/sessions/${sessionId}/participants`, {
         method: "POST",
-        body: JSON.stringify({
-          playerId: selectedPlayerId,
-          registrationStatus: regType,
-        }),
+        body: JSON.stringify(
+          registerMode === "new"
+            ? {
+                newPlayer: {
+                  fullName: newPlayerName.trim(),
+                  sex: newPlayerSex,
+                  skillTier: newPlayerTier,
+                  phone: newPlayerPhone.trim() || null,
+                },
+                registrationStatus: regType,
+                autoExpandCapacity,
+              }
+            : {
+                playerId: selectedPlayerId,
+                registrationStatus: regType,
+                autoExpandCapacity,
+              },
+        ),
       }),
     onSuccess: () => {
       setRegisterOpen(false);
       setSelectedPlayerId("");
+      setExistingSearch("");
+      setNewPlayerName("");
+      setNewPlayerSex(null);
+      setNewPlayerTier("red");
+      setNewPlayerPhone("");
       setActionError(null);
       void queryClient.invalidateQueries({ queryKey: ["session", sessionId] });
+      void queryClient.invalidateQueries({
+        queryKey: ["session", sessionId, "participants"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["session", sessionId, "stats"],
+      });
+      void queryClient.invalidateQueries({ queryKey: ["players"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     },
     onError: (err) => {
       setActionError(
@@ -203,6 +244,34 @@ export default function SessionWorkspacePage() {
       );
     },
   });
+
+  const participants = participantsData?.participants ?? [];
+  const availablePlayers = useMemo(() => {
+    const enrolledIds = new Set(participants.map((p) => p.playerId));
+    return (allPlayersData?.players ?? []).filter(
+      (p) => !enrolledIds.has(p.id),
+    );
+  }, [participants, allPlayersData]);
+
+  const filteredAvailablePlayers = useMemo(() => {
+    const q = existingSearch
+      .replace(/đ/g, "d")
+      .replace(/Đ/g, "d")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .trim();
+    if (!q) return availablePlayers;
+    return availablePlayers.filter((p) => {
+      const norm = p.fullName
+        .replace(/đ/g, "d")
+        .replace(/Đ/g, "d")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase();
+      return norm.includes(q) || (p.reclubId?.toLowerCase().includes(q) ?? false);
+    });
+  }, [availablePlayers, existingSearch]);
 
   if (isLoading || !detail) {
     return (
@@ -213,11 +282,6 @@ export default function SessionWorkspacePage() {
   }
 
   const { session, hosts, courts, participantCount } = detail;
-  const participants = participantsData?.participants ?? [];
-  const enrolledIds = new Set(participants.map((p) => p.playerId));
-  const availablePlayers = (allPlayersData?.players ?? []).filter(
-    (p) => !enrolledIds.has(p.id),
-  );
 
   const openEdit = () => {
     setEditName(session.name);
@@ -338,6 +402,12 @@ export default function SessionWorkspacePage() {
             </TechButton>
           ) : null}
           {session.status !== "closed" ? (
+            <TechButton variant="bracket" onClick={() => setMergeOpen(true)}>
+              <GitMerge className="h-3.5 w-3.5" />
+              MERGE SESSION
+            </TechButton>
+          ) : null}
+          {session.status !== "closed" ? (
             <TechButton variant="bracket" onClick={openEdit}>
               EDIT SETTINGS
             </TechButton>
@@ -359,10 +429,10 @@ export default function SessionWorkspacePage() {
       <div className="font-mono-tech flex gap-1 overflow-x-auto border-b border-[#dde1e7] whitespace-nowrap">
         {(
           [
+            ["rotations", "// MATCHES & ROTATIONS"],
             ["overview", "// OVERVIEW & HOSTS"],
             ["roster", `// ATTENDANCE (${participantCount})`],
             ["courts", `// COURTS (${courts.length})`],
-            ["rotations", "// MATCHES & ROTATIONS"],
             ["payments", "// PAYMENTS"],
             ["close", "// CLOSE"],
           ] as Array<[TabKey, string]>
@@ -455,7 +525,11 @@ export default function SessionWorkspacePage() {
         <AttendancePanel
           session={session}
           participants={participants}
-          onOpenRegister={() => setRegisterOpen(true)}
+          onOpenRegister={() => {
+            setRegisterMode("new");
+            setRegType("walk_in");
+            setRegisterOpen(true);
+          }}
           onConflict={setConflictMsg}
         />
       ) : null}
@@ -475,6 +549,12 @@ export default function SessionWorkspacePage() {
             courts={courts}
             participants={participants}
             onConflict={setConflictMsg}
+            onOpenWalkIn={() => {
+              setRegisterMode("new");
+              setRegType("walk_in");
+              setRegisterOpen(true);
+            }}
+            onOpenMerge={() => setMergeOpen(true)}
           />
           <MatchesAndStatsPanel
             session={session}
@@ -577,31 +657,155 @@ export default function SessionWorkspacePage() {
         </div>
       </Modal>
 
-      {/* Register Player Modal */}
+      {/* Register / New Walk-In Player Modal */}
       <Modal
         open={registerOpen}
         onClose={() => setRegisterOpen(false)}
         overline="SESSION ROSTER"
-        title="Register Player into Session"
+        title="Add Walk-In or Existing Player"
       >
         <div className="space-y-4">
-          <div>
-            <label className="font-mono-tech block text-[10px] text-[#5c6370] uppercase">
-              SELECT PLAYER
-            </label>
-            <select
-              value={selectedPlayerId}
-              onChange={(e) => setSelectedPlayerId(e.target.value)}
-              className="font-mono-tech mt-1 w-full border border-[#dde1e7] bg-white px-3 py-2 text-xs"
+          <div className="grid grid-cols-2 border border-[#dde1e7] bg-[#f4f5f7]">
+            <button
+              type="button"
+              onClick={() => setRegisterMode("new")}
+              className={`font-mono-tech min-h-[38px] cursor-pointer px-3 py-2 text-[11px] font-semibold uppercase transition ${
+                registerMode === "new"
+                  ? "bg-[#0b0c0f] text-white"
+                  : "text-[#5c6370] hover:text-[#0b0c0f]"
+              }`}
             >
-              <option value="">-- Choose a player --</option>
-              {availablePlayers.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.fullName} {p.reclubId ? `(${p.reclubId})` : ""}
-                </option>
-              ))}
-            </select>
+              + NEW WALK-IN
+            </button>
+            <button
+              type="button"
+              onClick={() => setRegisterMode("existing")}
+              className={`font-mono-tech min-h-[38px] cursor-pointer px-3 py-2 text-[11px] font-semibold uppercase transition ${
+                registerMode === "existing"
+                  ? "bg-[#0b0c0f] text-white"
+                  : "text-[#5c6370] hover:text-[#0b0c0f]"
+              }`}
+            >
+              EXISTING PLAYER ({availablePlayers.length})
+            </button>
           </div>
+
+          {registerMode === "new" ? (
+            <div className="space-y-3">
+              <div>
+                <label className="font-mono-tech block text-[10px] text-[#5c6370] uppercase">
+                  PLAYER FULL NAME *
+                </label>
+                <input
+                  type="text"
+                  value={newPlayerName}
+                  onChange={(e) => setNewPlayerName(e.target.value)}
+                  placeholder="e.g. Nguyễn Văn A"
+                  className="mt-1 min-h-[40px] w-full border border-[#dde1e7] bg-white px-3 py-2 text-sm text-[#0b0c0f]"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="font-mono-tech block text-[10px] text-[#5c6370] uppercase">
+                    SEX
+                  </label>
+                  <div className="mt-1 inline-flex w-full border border-[#dde1e7] bg-white">
+                    {(
+                      [
+                        { value: "male", label: "M" },
+                        { value: "female", label: "F" },
+                        { value: "other", label: "OTHER" },
+                        { value: null, label: "—" },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.label}
+                        type="button"
+                        onClick={() => setNewPlayerSex(opt.value)}
+                        className={`font-mono-tech min-h-[36px] flex-1 cursor-pointer px-2 py-1 text-[10px] font-semibold uppercase transition ${
+                          newPlayerSex === opt.value
+                            ? "bg-[#0b0c0f] text-white"
+                            : "text-[#5c6370] hover:bg-[#f4f5f7]"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="font-mono-tech block text-[10px] text-[#5c6370] uppercase">
+                    SKILL COLOR
+                  </label>
+                  <div className="mt-1">
+                    <SkillTierPicker
+                      value={newPlayerTier}
+                      onChange={setNewPlayerTier}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label className="font-mono-tech block text-[10px] text-[#5c6370] uppercase">
+                  PHONE (OPTIONAL)
+                </label>
+                <input
+                  type="text"
+                  value={newPlayerPhone}
+                  onChange={(e) => setNewPlayerPhone(e.target.value)}
+                  placeholder="09xx..."
+                  className="font-mono-tech mt-1 min-h-[40px] w-full border border-[#dde1e7] bg-white px-3 py-2 text-xs text-[#0b0c0f]"
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              <div>
+                <label className="font-mono-tech block text-[10px] text-[#5c6370] uppercase">
+                  SEARCH EXISTING PLAYER
+                </label>
+                <input
+                  type="text"
+                  value={existingSearch}
+                  onChange={(e) => setExistingSearch(e.target.value)}
+                  placeholder="Type name or Reclub ID..."
+                  className="font-mono-tech mt-1 min-h-[40px] w-full border border-[#dde1e7] bg-white px-3 py-2 text-xs text-[#0b0c0f]"
+                />
+              </div>
+              <div className="max-h-48 space-y-1 overflow-y-auto border border-[#dde1e7] bg-[#f8f9fb] p-1.5">
+                {filteredAvailablePlayers.length === 0 ? (
+                  <div className="font-mono-tech py-4 text-center text-xs text-[#5c6370]">
+                    No matching unenrolled players. Switch to &quot;+ NEW
+                    WALK-IN&quot; to create them.
+                  </div>
+                ) : (
+                  filteredAvailablePlayers.slice(0, 60).map((p) => {
+                    const selected = selectedPlayerId === p.id;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => setSelectedPlayerId(p.id)}
+                        className={`flex min-h-[38px] w-full cursor-pointer items-center justify-between gap-2 border px-2.5 py-1.5 text-left text-xs transition ${
+                          selected
+                            ? "border-cyan-600 bg-cyan-50 font-semibold text-[#0b0c0f]"
+                            : "border-transparent bg-white text-[#0b0c0f] hover:border-[#dde1e7]"
+                        }`}
+                      >
+                        <span className="truncate">{p.fullName}</span>
+                        <span className="font-mono-tech shrink-0 text-[10px] text-[#5c6370]">
+                          {p.reclubId ?? p.skillTier.toUpperCase()}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
 
           <div>
             <label className="font-mono-tech block text-[10px] text-[#5c6370] uppercase">
@@ -612,12 +816,21 @@ export default function SessionWorkspacePage() {
               onChange={(e) =>
                 setRegType(e.target.value as "registered" | "walk_in")
               }
-              className="font-mono-tech mt-1 w-full border border-[#dde1e7] bg-white px-3 py-2 text-xs"
+              className="font-mono-tech mt-1 min-h-[40px] w-full border border-[#dde1e7] bg-white px-3 py-2 text-xs"
             >
-              <option value="registered">Registered (Pending check-in)</option>
               <option value="walk_in">Walk-in (Auto checked-in)</option>
+              <option value="registered">Registered (Pending check-in)</option>
             </select>
           </div>
+
+          <label className="flex min-h-[34px] cursor-pointer items-center gap-2 text-xs text-[#0b0c0f]">
+            <input
+              type="checkbox"
+              checked={autoExpandCapacity}
+              onChange={(e) => setAutoExpandCapacity(e.target.checked)}
+            />
+            <span>Auto-expand session capacity if already full</span>
+          </label>
 
           <div className="flex justify-end gap-2 pt-2">
             <TechButton variant="ghost" onClick={() => setRegisterOpen(false)}>
@@ -625,10 +838,16 @@ export default function SessionWorkspacePage() {
             </TechButton>
             <TechButton
               variant="solid"
-              disabled={!selectedPlayerId || registerMutation.isPending}
+              disabled={
+                registerMutation.isPending ||
+                (registerMode === "new"
+                  ? !newPlayerName.trim()
+                  : !selectedPlayerId)
+              }
               onClick={() => registerMutation.mutate()}
             >
-              REGISTER PLAYER
+              <Plus className="h-3.5 w-3.5" />
+              {registerMode === "new" ? "CREATE & ADD PLAYER" : "REGISTER PLAYER"}
             </TechButton>
           </div>
         </div>
@@ -750,6 +969,12 @@ export default function SessionWorkspacePage() {
         sessionId={sessionId}
         sessionVersion={session.version}
         onConflict={setConflictMsg}
+      />
+
+      <MergeSessionModal
+        open={mergeOpen}
+        onClose={() => setMergeOpen(false)}
+        targetSession={session}
       />
     </div>
   );
