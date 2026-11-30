@@ -16,7 +16,7 @@
   - `src/app/**`, `src/components/**`, `src/types/api.ts`
   - `knip.json`, `tsconfig.json`, `package.json`, `scripts/**`, `tests/**`
 
-## Remaining Safe-Zone Targets (17)
+## Remaining Safe-Zone Targets (16)
 
 - [ ] `[export]` `src/server/services/rotationEngine.ts` — `scoreDoublesMatch`
 - [ ] `[export]` `src/server/services/rotationEngine.ts` — `bestPairingForFour`
@@ -28,7 +28,7 @@
 - [ ] `[export]` `src/server/services/reclubParser.ts` — `epochToLocalParts`
 - [ ] `[export]` `src/server/services/reclubParser.ts` — `computeSessionWindow`
 - [ ] `[type]` `src/server/services/reclubParser.ts` — `ReclubParsedClubActivity`
-- [ ] `[export]` `src/server/http/currency.ts` — `formatVnd`
+- [x] `[export]` `src/server/http/currency.ts` — `formatVnd`
 - [ ] `[export]` `src/server/services/courtService.ts` — `validateWindows`
 - [ ] `[export]` `src/server/services/matchService.ts` — `deriveWinnerTeam`
 - [ ] `[type]` `src/server/services/sessionService.ts` — `CourtConfigInput`
@@ -40,3 +40,4 @@
 
 | Date | Target | Action | Verification | PR / Branch | Remaining |
 | :--- | :--- | :--- | :--- | :--- | :--- |
+| 2026-11-30 | `src/server/http/currency.ts` (`formatVnd`) | Removed unused export | `GREEN` (`17 -> 16`) | `ratchet/remove-formatVnd` | 16 |
