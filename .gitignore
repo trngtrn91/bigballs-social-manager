@@ -14,3 +14,4 @@ Thumbs.db
 *.tsbuildinfo
 next-env.d.ts
 .netlify/
+.ratchet-baseline.json
