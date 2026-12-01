@@ -45,7 +45,7 @@ function getPairCount(
   return counts?.[otherId] ?? 0;
 }
 
-export function scoreDoublesMatch(
+function scoreDoublesMatch(
   team1: [string, string],
   team2: [string, string],
   statsById: Map<string, DerivedPlayerStat>,

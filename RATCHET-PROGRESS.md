@@ -16,9 +16,9 @@
   - `src/app/**`, `src/components/**`, `src/types/api.ts`
   - `knip.json`, `tsconfig.json`, `package.json`, `scripts/**`, `tests/**`
 
-## Remaining Safe-Zone Targets (16)
+## Remaining Safe-Zone Targets (15)
 
-- [ ] `[export]` `src/server/services/rotationEngine.ts` — `scoreDoublesMatch`
+- [x] `[export]` `src/server/services/rotationEngine.ts` — `scoreDoublesMatch`
 - [ ] `[export]` `src/server/services/rotationEngine.ts` — `bestPairingForFour`
 - [ ] `[type]` `src/server/services/rotationEngine.ts` — `MatchScoreBreakdown`
 - [ ] `[type]` `src/server/services/rotationEngine.ts` — `ScoredPairing`
@@ -41,3 +41,4 @@
 | Date | Target | Action | Verification | PR / Branch | Remaining |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | 2026-11-30 | `src/server/http/currency.ts` (`formatVnd`) | Removed unused export | `GREEN` (`17 -> 16`) | `ratchet/remove-formatVnd` | 16 |
+| 2026-12-01 | `src/server/services/rotationEngine.ts` (`scoreDoublesMatch`) | Removed unused export | `GREEN` (`16 -> 15`) | `ratchet/remove-scoreDoublesMatch` | 15 |
