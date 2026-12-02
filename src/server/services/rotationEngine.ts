@@ -90,7 +90,7 @@ function scoreDoublesMatch(
   };
 }
 
-export function bestPairingForFour(
+function bestPairingForFour(
   fourIds: [string, string, string, string],
   statsById: Map<string, DerivedPlayerStat>,
 ): ScoredPairing {
