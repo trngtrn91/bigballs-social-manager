@@ -16,10 +16,10 @@
   - `src/app/**`, `src/components/**`, `src/types/api.ts`
   - `knip.json`, `tsconfig.json`, `package.json`, `scripts/**`, `tests/**`
 
-## Remaining Safe-Zone Targets (15)
+## Remaining Safe-Zone Targets (14)
 
 - [x] `[export]` `src/server/services/rotationEngine.ts` — `scoreDoublesMatch`
-- [ ] `[export]` `src/server/services/rotationEngine.ts` — `bestPairingForFour`
+- [x] `[export]` `src/server/services/rotationEngine.ts` — `bestPairingForFour`
 - [ ] `[type]` `src/server/services/rotationEngine.ts` — `MatchScoreBreakdown`
 - [ ] `[type]` `src/server/services/rotationEngine.ts` — `ScoredPairing`
 - [ ] `[type]` `src/server/services/rotationEngine.ts` — `RotationAssignment`
@@ -42,3 +42,4 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | 2026-11-30 | `src/server/http/currency.ts` (`formatVnd`) | Removed unused export | `GREEN` (`17 -> 16`) | `ratchet/remove-formatVnd` | 16 |
 | 2026-12-01 | `src/server/services/rotationEngine.ts` (`scoreDoublesMatch`) | Removed unused export | `GREEN` (`16 -> 15`) | `ratchet/remove-scoreDoublesMatch` | 15 |
+| 2026-12-02 | `src/server/services/rotationEngine.ts` (`bestPairingForFour`) | Removed unused export | `GREEN` (`15 -> 14`) | `ratchet/remove-bestPairingForFour` | 14 |
